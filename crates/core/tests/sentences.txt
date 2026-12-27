@@ -1,0 +1,438 @@
+A | Open spotify and play Through the wire by kanye west. | Play "Through the wire by kanye west" Spotify
+A | Hey Claude, open Spotify and play Through the wire by kanye west | Play "Through the wire by kanye west" Spotify
+A | play it again | Replay
+A | play that again | Replay
+A | restart the song | Replay
+A | play another song | Next
+A | play something else | Next
+A | skip this one | Next
+A | change the song | Next
+A | skip this song real quick | Next
+A | play the previous one | Previous
+A | go back one song | Previous
+A | turn off the music | Pause
+A | pause the video | Pause
+A | pause it for a sec | Pause
+A | turn on the music | Resume
+A | play something by kanye west | Play "kanye west" Spotify
+A | listen to Hello by Adele | Play "Hello by Adele" Spotify
+A | watch mrbeast on youtube | Play "mrbeast" YouTube
+A | search youtube mrbeast | Search "mrbeast" YouTube
+A | search for lofi on yt | Search "lofi" YouTube
+A | شغلها تاني | Replay
+A | عيد الأغنية | Replay
+A | شغل اللي بعدها | Next
+A | شغل اغنية تانية | Next
+A | غير الأغنية | Next
+A | رجع الأغنية | Previous
+A | وقفها | Pause
+A | اقفل المزيكا | Pause
+A | وقف الفيديو | Pause
+A | شغل مزيكا | Resume
+A | شغل اغاني | Resume
+A | عايز اسمع عمرو دياب | Play "عمرو دياب" Spotify
+A | نفسي اسمع فيروز | Play "فيروز" Spotify
+A | يا كلود شغل تملي معاك على اليوتيوب | Play "تملي معاك" YouTube
+A | play Never Mind by Nirvana | Play "Never Mind by Nirvana" Spotify
+A | play Again by Noah Cyrus | Play "Again by Noah Cyrus" Spotify
+A | play Next to Me | Play "Next to Me" Spotify
+A | play Wait a Minute by Willow | Play "Wait a Minute by Willow" Spotify
+A | play Actually Romantic by Taylor Swift | Play "Actually Romantic by Taylor Swift" Spotify
+A | play No Diggity by Blackstreet | Play "No Diggity by Blackstreet" Spotify
+A | play Right Now | Play "Right Now" Spotify
+A | play Take the Money and Run | Play "Take the Money and Run" Spotify
+A | play Call Me Maybe | Play "Call Me Maybe" Spotify
+A | play Rock and Roll by Led Zeppelin | Play "Rock and Roll by Led Zeppelin" Spotify
+A | make it louder | Louder 10
+A | turn it up a bit | Louder 5
+A | turn the volume up a lot | Louder 20
+A | turn it up to 50 | Volume 50
+A | max volume | Volume 100
+A | turn the sound off | Mute true
+A | علي الصوت شوية | Louder 5
+A | زود الصوت | Louder 10
+A | قلل الصوت كمان | Louder -10
+A | هدي الصوت | Louder -10
+A | علي الصوت ل ٥٠ | Volume 50
+A | علي الصوت ٥٠ | Volume 50
+A | علي الصوت ١٠ | Louder 10
+A | خلي الصوت خمسين | Volume 50
+A | الصوت على الآخر | Volume 100
+A | اكتم | Mute true
+A | رجع الصوت | Mute false
+A | brightness 40 | Bright 40
+A | set the brightness to 5 | Bright 10
+A | make the screen brighter | Brighter 10
+A | dim the screen | Brighter -10
+A | turn on bluetooth | On Bluetooth
+A | turn the wifi on | On Wifi
+A | take a screenshot | Shot
+A | قلل الإضاءة | Brighter -10
+A | خلي الإضاءة سبعين | Bright 70
+A | شغل البلوتوث | On Bluetooth
+A | افتح الواي فاي | On Wifi
+A | خد سكرين شوت | Shot
+A | open chrome and youtube | Open "chrome"; Open "youtube"
+A | open chrome, youtube and spotify | Open "chrome"; Open "youtube"; Open "spotify"
+A | pause the music and set the brightness to 30 | Pause; Bright 30
+A | volume 30 and remind me at 5 to call mom | Volume 30; Remind "call mom" 17:00
+A | افتح كروم ويوتيوب | Open "كروم"; Open "يوتيوب"
+A | وطي الصوت وقلل الإضاءة | Louder -10; Brighter -10
+A | timer for two and a half hours | Timer 9000
+A | cancel the timer | TimerStop
+A | pause the timer | TimerPause true
+A | add 5 minutes to the timer | MoreTime 300
+A | اعملي تايمر عشر دقايق | Timer 600
+A | خمس دقايق تايمر | Timer 300
+A | تايمر خمسة وعشرين دقيقة | Timer 1500
+A | الغي التايمر | TimerStop
+A | كمان خمس دقايق | MoreTime 300
+A | remind me at 5 to call mom | Remind "call mom" 17:00
+A | remind me to call mom at 5 | Remind "call mom" 17:00
+A | remind me in 20 minutes to check the oven | Remind "check the oven" in 1200
+A | remind me tomorrow at 9 am to pay the rent | Remind "pay the rent" 27 Dec 09:00
+A | remind me to send the invoice at 6 pm | Remind "send the invoice" 18:00
+A | remind me to delete the old photos tomorrow | Todo "delete the old photos" Tomorrow
+A | remind me to buy milk and eggs at 7 pm | Remind "buy milk and eggs" 19:00
+A | wake me up at 7 | Remind "" 27 Dec 07:00 wake
+A | add buy milk to my to-do list | Todo "buy milk" Any
+A | فكرني الساعة خمسة اكلم ماما | Remind "اكلم ماما" 17:00
+A | فكرني بعد ساعة اطفي الفرن | Remind "اطفي الفرن" in 3600
+A | فكرني بكرة الساعة ٩ الصبح ادفع الإيجار | Remind "ادفع الإيجار" 27 Dec 09:00
+A | صحيني الساعة ٧ | Remind "" 27 Dec 07:00 wake
+A | ضيف اشتري لبن للقايمة | Todo "اشتري لبن" Any
+Q | what time is it? | Time
+Q | whats the date today | Date Today
+Q | how much battery do i have left | Battery
+Q | hows the weather tomorrow | Weather Tomorrow
+Q | what song is this | Song
+Q | how much time is left | Timer
+Q | what do i have tomorrow | Agenda Tomorrow
+Q | what is 12 times 8 | Sum 96
+Q | 15% of 1,200 | Sum 180
+Q | الساعة كام دلوقتي | Time
+Q | البطارية كام | Battery
+Q | الجو عامل ايه بكرة | Weather Tomorrow
+Q | ايه الأغنية دي | Song
+Q | عندي ايه بكرة | Agenda Tomorrow
+Q | ١٥ في ٤ | Sum 60
+A | never mind | Nothing
+A | خلاص | Nothing
+A | مش مهم | Nothing
+W | play hello by adele no wait play someone like you | Play "hello by adele no wait play someone like you" Spotify
+W | play drake i mean travis scott | Play "drake i mean travis scott" Spotify
+W | listen to me | Play "me" Spotify
+W | watch your step | Play "your step" YouTube
+W | let's play football | Play "football" Spotify
+W | can you play the guitar? | Play "the guitar" Spotify
+W | put on your shoes | Play "your shoes" Spotify
+W | look for your keys | Search "your keys" Google
+W | شغلي تعبني أوي النهارده | Play "تعبني أوي النهارده" Spotify
+W | دور على مفاتيحك | Search "مفاتيحك" Google
+W | شغل فيروز لا استنى عمرو دياب | Play "فيروز لا استنى عمرو دياب" Spotify
+N | dont play anything |
+N | don't open chrome |
+N | please don't stop the music |
+N | dont remind me |
+N | متشغلش حاجة |
+N | ماتفتحش كروم |
+N | متعليش الصوت |
+N | lock my laptop |
+N | shut down the computer |
+N | restart the laptop |
+N | stop the song and shut down |
+N | volume 30 and lock |
+N | delete everything on my desktop |
+N | send a message to ahmed |
+N | send ahmed the file and play drake |
+N | buy me a new phone |
+N | sign out |
+N | turn off the wifi |
+N | turn off bluetooth |
+N | close chrome |
+N | close the door |
+N | اقفل الجهاز |
+N | اقفل كروم |
+N | اطفي اللابتوب |
+N | ابعت رسالة لأحمد |
+N | امسح كل حاجة |
+N | اقفل الواي فاي |
+N | open youtube and play it |
+N | play drake then pause after 10 minutes |
+N | open chrome and fly to the moon |
+N | افتح كروم وروح القمر |
+N | remind me |
+N | remind me every day at 8 to take my pills |
+N | remind me to pay the rent on 5 january |
+N | remind me today at 9 am to call mom |
+N | فكرني كل يوم الساعة ٨ |
+N | stop it, both of you |
+N | we need to start working on the report |
+N | i think he will open it then |
+N | the volume is too loud for me |
+N | he said he will wake me up at 7 |
+N | what time is it in tokyo |
+N | whats the weather in london |
+N | how do i delete a page on facebook |
+N | عايز شغل |
+N | نزل الملف |
+N | اسمع يا عم |
+N | الصوت عالي اوي |
+N | thank you |
+N | go to bed |
+# More of them: English
+A | hey claude pause | Pause
+A | okay claude, turn it down | Louder -10
+A | can you turn the volume down please | Louder -10
+A | could you mute the laptop | Mute true
+A | set the volume to twenty five percent | Volume 25
+A | turn the volume down by 5 | Louder -5
+A | brightness all the way up | Bright 100
+A | turn the brightness down a bit | Brighter -5
+A | set a ten minute timer | Timer 600
+A | timer 1h30m | Timer 5400
+A | set a timer for half an hour | Timer 1800
+A | five more minutes | MoreTime 300
+A | resume the timer | TimerPause false
+A | wake me up tomorrow at half past six | Remind "" 27 Dec 06:30 wake
+A | set an alarm for 7 | Remind "" 27 Dec 07:00 wake
+A | remind me tonight at 9 to take out the trash | Remind "take out the trash" 21:00
+A | remind me on monday at 10 to call the bank | Remind "call the bank" 28 Dec 10:00
+A | remind me tomorrow to water the plants at 8 am | Remind "water the plants" 27 Dec 08:00
+A | remind me to water the plants | Todo "water the plants" Any
+A | remind me about the meeting at quarter to four | Remind "the meeting" 15:45
+A | remind me in an hour and a half to stretch | Remind "stretch" in 5400
+A | put milk on my list | Todo "milk" Any
+A | add call the bank to my to-do list for tomorrow | Todo "call the bank" Tomorrow
+A | what do you know about me | Memory
+A | open spotify and turn the volume to 40 | Open "spotify"; Volume 40
+A | i want to hear some music by adele | Play "adele" Spotify
+Q | what's the time | Time
+Q | what day is it tomorrow | Date Tomorrow
+Q | will it rain tomorrow | Weather Tomorrow
+Q | how much is 100 divided by 8 | Sum 12.5
+Q | what's on my calendar on monday | Agenda Week(0)
+W | play hello scratch that play drake | Play "hello scratch that play drake" Spotify
+W | i want to watch a movie | Play "a movie" YouTube
+# And Egyptian, as it is said and as it is written down
+A | لو سمحت وطي الصوت | Louder -10
+A | ممكن تعلي الصوت شويه | Louder 5
+A | وطي الصوت لعشرين | Volume 20
+A | خلي الصوت عشرة في المية | Volume 10
+A | الصوت ٣٠ | Volume 30
+A | علي الاضاءه | Brighter 10
+A | خلي الاضاءة خمسة وسبعين | Bright 75
+A | افتح البلوتوث | On Bluetooth
+A | شغل الواي فاي | On Wifi
+A | شغل ال wifi | On Wifi
+A | هاي كلود اعمل تايمر ربع ساعة | Timer 900
+A | حطلي تايمر ساعة ونص | Timer 5400
+A | تايمر دقيقتين | Timer 120
+A | وقف التايمر شوية | TimerPause true
+A | كمل التايمر | TimerPause false
+A | زود التايمر عشر دقايق | MoreTime 600
+A | عدي الاغنيه دي | Next
+A | شغل الاغنية اللي فاتت | Previous
+A | كمل المزيكا | Resume
+A | عاوز اسمع ام كلثوم | Play "ام كلثوم" Spotify
+A | شغل Hello بتاعة Adele | Play "Hello بتاعة Adele" Spotify
+A | شغلي عمرو دياب على سبوتيفاي | Play "عمرو دياب" Spotify
+A | سمعني فيروز | Play "فيروز" Spotify
+A | دور على وصفة كشري على اليوتيوب | Search "وصفة كشري" YouTube
+A | افتح يوتيوب وشغل فيروز | Play "فيروز" YouTube
+A | افتح سبوتيفاي وعلي الصوت لخمسين | Open "سبوتيفاي"; Volume 50
+A | افتح chrome و youtube | Open "chrome"; Open "youtube"
+A | فكرني اكلم البنك بكره الساعه عشره ونص الصبح | Remind "اكلم البنك" 27 Dec 10:30
+A | فكرني الساعة سبعة الا ربع انزل | Remind "انزل" 18:45
+A | فكرني بعد نص ساعه اطفي المكواة | Remind "اطفي المكواة" in 1800
+A | فكرني كمان ساعتين اشرب ميه | Remind "اشرب ميه" in 7200
+A | فكرني بالدوا الساعة تسعة بالليل | Remind "الدوا" 21:00
+A | فكرني يوم الاتنين الساعه ٣ العصر اروح للدكتور | Remind "اروح للدكتور" 28 Dec 15:00
+A | فكرني بكرة اشتري عيش | Todo "اشتري عيش" Tomorrow
+A | صحيني بكرة الساعة ستة ونص | Remind "" 27 Dec 06:30 wake
+A | صحيني الفجر | Remind "" 27 Dec 05:00 wake
+A | ضيف مهمة ادفع النور | Todo "ادفع النور" Any
+A | انت تعرف ايه عني | Memory
+A | لا خلاص | Nothing
+Q | كام الساعه | Time
+Q | النهارده ايه | Date Today
+Q | هتمطر بكره | Weather Tomorrow
+Q | فاضل كام في التايمر | Timer
+Q | خمسة وعشرين في اربعة كام | Sum 100
+Q | ورايا ايه يوم الاتنين | Agenda Week(0)
+W | شغل فيروز قصدي ام كلثوم | Play "فيروز قصدي ام كلثوم" Spotify
+W | فكرني الساعة خمسة اكلم ماما لا استنى | Remind "اكلم ماما لا استنى" 17:00
+# Windows and pictures
+A | bring up chrome | Front "chrome"
+A | go to spotify | Front "spotify"
+A | switch to notepad | Front "notepad"
+A | go back to minecraft | Front "minecraft"
+A | bring chrome to the front | Front "chrome"
+A | minimize chrome | Minimize "chrome"
+A | minimize the calculator app | Minimize "calculator"
+A | maximize claude | Maximize "claude"
+A | make chrome full screen | Maximize "chrome"
+A | minimize everything | MinimizeAll
+A | show the desktop | Desktop
+A | show me the desktop | Desktop
+A | put it back | Back
+A | put them back where they were | Back
+A | put chrome on the left | Half "chrome" Left
+A | move spotify to the right | Half "spotify" Right
+A | put chrome on the left and claude on the right | Beside "chrome" "claude"
+A | put chrome on the right and claude on the left | Beside "claude" "chrome"
+A | chrome and claude side by side | Beside "chrome" "claude"
+A | put notepad next to chrome | Beside "notepad" "chrome"
+A | open chrome and put it back | Open "chrome"; Back
+A | هات كروم قدام | Front "كروم"
+A | روح على كروم | Front "كروم"
+A | صغر كروم | Minimize "كروم"
+A | صغر الكروم | Minimize "الكروم"
+A | كبر سبوتيفاي | Maximize "سبوتيفاي"
+A | صغر كل حاجة | MinimizeAll
+A | حط كروم على الشمال | Half "كروم" Left
+A | حط واتساب على اليمين | Half "واتساب" Right
+A | حط كروم على الشمال وواتساب على اليمين | Beside "كروم" "واتساب"
+A | كروم و واتساب جنب بعض | Beside "كروم" "واتساب"
+A | كروم ويوتيوب جنب بعض | Beside "كروم" "يوتيوب"
+A | رجعه زي ما كان | Back
+A | وريني الديسكتوب | Desktop
+A | take a screenshot of the whole screen | Shot All
+A | take a screenshot of this window | Shot Window
+A | take a screenshot of the top right | Shot TopRight
+A | take a screenshot of the top right thing that pops up | Shot TopRight
+A | screenshot the bottom left corner | Shot BottomLeft
+A | take a screenshot of the left half of the screen | Shot Left
+A | صور الشاشة كلها | Shot All
+A | صور اللي فوق على اليمين | Shot TopRight
+A | خد سكرين شوت للشباك ده | Shot Window
+W | hide everything | MinimizeAll
+# Nothing at all, once more
+N | close all windows |
+N | minimize the noise |
+N | put the kettle on the left |
+N | switch to decaf |
+N | chrome and cheese side by side |
+N | take a picture of me |
+N | take a screenshot and send it |
+N | turn up at 8 |
+N | put it down |
+N | set the table for five |
+N | remind me next week to call the bank |
+N | wake me up every day at 6 |
+N | open the brightness and buy a lamp |
+N | play hello, scratch that, play drake |
+N | 24/7 |
+N | how much is that |
+N | what do you want to do tomorrow |
+N | الكورة الساعة كام |
+N | انا هنزل الساعة خمسة |
+N | علي كلمني امبارح |
+N | وقف العربية هنا |
+N | اقفل الباب |
+N | صور الفرح |
+N | حط الاكل على الشمال |
+N | كبر دماغك |
+N | صغر المشكلة |
+N | فكرني كل اسبوع اروي الزرع |
+N | فكرني الشهر الجاي ادفع القسط |
+N | ماتوقفش الاغنية |
+N | متقفلش الصوت |
+N | الجو حر اوي |
+N | عندي مشوار بكرة |
+N | حول لي الف جنيه |
+# As it is said in a room, and what people try next
+A | put chrome on the left now | Half "chrome" Left
+A | wake me up at 7 too | Remind "" 27 Dec 07:00 wake
+A | set alarm 7 | Remind "" 27 Dec 07:00 wake
+A | search the web for cheap flights | Search "cheap flights" Google
+A | maximize the volume | Volume 100
+A | turn that down | Louder -10
+A | put some music on | Resume
+A | skip to the next song | Next
+A | switch the song | Next
+A | give me 5 more minutes | MoreTime 300
+A | i need a timer for 10 minutes | Timer 600
+A | add a reminder to call the bank at 5 | Remind "call the bank" 17:00
+A | remind me about it at 5 | Remind "it" 17:00
+A | remind me to watch the end at 9 | Remind "watch the end" 21:00
+A | hey claude remind me to turn off the oven in ten minutes please | Remind "turn off the oven" in 600
+A | wake me up at 7 am and play drake | Remind "" 27 Dec 07:00 wake; Play "drake" Spotify
+A | open spotify and play it | ResumeSpotify
+A | play jazz and turn it up to 50 and set a timer for 20 minutes | Play "jazz" Spotify; Volume 50; Timer 1200
+A | open chrome and search for cheap flights and open youtube | Open "chrome"; Search "cheap flights" Google; Open "youtube"
+A | open spotify and play never mind by nirvana | Play "never mind by nirvana" Spotify
+A | صحيني سبعة | Remind "" 27 Dec 07:00 wake
+A | صحيني بكره سبعه ونص الصبح | Remind "" 27 Dec 07:30 wake
+A | منبه الساعة ٧ | Remind "" 27 Dec 07:00 wake
+A | نبهني الساعة ٥ أكلم البنك | Remind "أكلم البنك" 17:00
+A | فكرني أكلم البنك الساعة خمسة وشغل فيروز | Remind "أكلم البنك" 17:00; Play "فيروز" Spotify
+A | فكرني بعد عشر دقايق أكلم البنك وأطفي النور | Remind "أكلم البنك وأطفي النور" in 600
+A | فكرني الساعة تلاتة ونص انزل | Remind "انزل" 15:30
+A | فكرني اني لازم اكلم البنك الساعة ٤ | Remind "لازم اكلم البنك" 16:00
+A | فكرني اشتري ٢ كيلو سكر بكرة | Todo "اشتري ٢ كيلو سكر" Tomorrow
+A | فكرني ادفع ٥٠٠ جنيه | Todo "ادفع ٥٠٠ جنيه" Any
+A | ظبط تايمر لخمس دقايق | Timer 300
+A | تايمر لمدة عشر دقايق | Timer 600
+A | محتاج تايمر نص ساعة | Timer 1800
+A | ٥ دقايق كمان | MoreTime 300
+A | شغل حاجة لعمرو دياب | Play "عمرو دياب" Spotify
+A | شغل فيروز على الـ YouTube | Play "فيروز" YouTube
+A | شغل فيروز علي سبوتي فاي | Play "فيروز" Spotify
+A | شغل كروم ويوتيوب | Open "كروم"; Open "يوتيوب"
+A | هات كروم ويوتيوب جنب بعض | Beside "كروم" "يوتيوب"
+A | بقولك وطي الصوت | Louder -10
+A | عايزك تعلي الصوت لحد ٧٠ | Volume 70
+A | خلي الصوت 50% | Volume 50
+A | وطي الصوت شكرا | Louder -10
+A | قفل الصوت | Mute true
+A | هات اللي بعده | Next
+A | هات اللي فات | Previous
+A | وقف كده | Pause
+A | سيرش كشري | Search "كشري" Google
+A | خلاص كده | Nothing
+Q | what's the temperature | Weather Today
+Q | what am i doing tomorrow | Agenda Tomorrow
+Q | البطارية فيها كام في المية؟ | Battery
+Q | التاريخ كام النهارده | Date Today
+Q | مين اللي بيغني دي | Song
+W | سيرش على كشري لا استنى | Search "كشري لا استنى" Google
+A | شغل الاغنية اللي بعدها | Next
+A | رجع الأغنية من الأول | Replay
+A | هات فيروز على اليوتيوب | Play "فيروز" YouTube
+A | ممكن أسمع فيروز | Play "فيروز" Spotify
+A | خلي الصوت ٣٠ والإضاءة ٥٠ | Volume 30; Bright 50
+A | افتح اليوتيوب ودور على طبخ | Search "طبخ" YouTube
+A | remind me at 6 to pay the rent and open chrome | Remind "pay the rent" 18:00; Open "chrome"
+A | remind me to play the lottery and pay the rent at 6 | Remind "play the lottery and pay the rent" 18:00
+N | remind me later |
+N | remind me about it |
+N | remind me to take my medicine at 8 and at 9 |
+N | remind me when i get home to eat |
+N | open chrome and tell her i am late |
+N | open chrome tomorrow |
+N | stop the car |
+N | turn up the heat |
+N | skip breakfast |
+N | the sound is too low |
+N | see you tomorrow at 5 |
+N | keep talking |
+N | take a break |
+N | فكرني كل جمعة اتصل |
+N | فكرني يوم ٥ في الشهر ادفع |
+N | فكرني بعد الاكل اكلم البنك |
+N | فكرني بيها |
+N | فكرني بعدين |
+N | صحيني بدري |
+N | شغل التكييف |
+N | شغل دماغك |
+N | وطي صوتك |
+N | زود السكر |
+N | هات مية |
+N | خد بالك |
+N | خلي بالك |
+N | خلاص انا جاي |
+N | حط الموبايل على الشاحن |
+N | الماتش الساعة كام |
+N | اوعى تفتح كروم |
+N | مش عايز اسمع حاجة |

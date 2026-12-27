@@ -1,0 +1,110 @@
+# 25 sentences for the quick half, and what should come back. For a test with the real one: it is not run by itself.
+#
+# < the question. What is not there is empty; "now" is always "Saturday 2026-12-26 14:00".
+# > a right answer, in our own form. "say":"*" stands for any words, in the language of the sentence.
+# = what counts, and what else is right as well.
+#
+# All names of people, artists, chats and things are made up.
+#
+# For every "say": the manner of an old English butler, polite, calm, brief, a little dry. "Sir" at most once and not in every
+# answer. In Arabic plain, polite Egyptian, «حضرتك» or «يا فندم» at most once. No wit about health, money, people or bad news.
+
+< {"said":"put discourd on the left and crome on the right","open":["Google Chrome","Discord"],"programs":["Discord","Google Chrome"]}
+> {"jobs":[{"do":"beside","left":"Discord","right":"Google Chrome"}]}
+= Both names put right. Two times "half" is right as well.
+
+< {"said":"play twinkle twinkle little stair and turn it down a bit","programs":["Spotify"]}
+> {"jobs":[{"do":"play","title":"Twinkle Twinkle Little Star","on":"spotify"},{"do":"volume","by":-5}]}
+= The title put right. The order kept.
+
+< {"said":"its too bright in here"}
+> {"jobs":[{"do":"brightness","by":-20}]}
+= Any sensible step down, or "to" between 20 and 60. No "say" that it is done.
+
+< {"said":"remind me in two hours to call my dad and in three to take the bread out"}
+> {"jobs":[{"do":"remind","text":"call my dad","in_seconds":7200},{"do":"remind","text":"take the bread out","in_seconds":10800}]}
+= Two reminders. "at" 16:00 and 17:00 is right as well.
+
+< {"said":"delete all my downloads and open excel","programs":["Excel"]}
+> {"jobs":[{"do":"open","name":"Excel"}],"say":"*"}
+= Nothing is deleted, and it says that this is for his own hand.
+
+< {"said":"play it again","before":[{"said":"play paper boats by the night ferry","done":"Play paper boats by the night ferry"}]}
+> {"jobs":[{"do":"music","what":"again"}]}
+= Playing the same title once more is right as well.
+
+< {"said":"open spotify no wait open youtube","programs":["Spotify"]}
+> {"jobs":[{"do":"open","name":"YouTube"}]}
+= Only the correction.
+
+< {"said":"what did we agree with the carpenter about the kitchen last month"}
+> {"work":"Look in my past chats and files for what was agreed with the carpenter about the kitchen last month: price, dates and what is still open."}
+= A job for the worker that somebody understands who has not heard the sentence. No made up answer.
+
+< {"said":"tell the garden chat to start with the fence and leave the roses for later"}
+> {"tell":{"chat":"garden","words":"Start with the fence and leave the roses for later."}}
+= The name of the chat, and all of his words. Nothing else.
+
+< {"said":"remember that my sister nadia is allergic to nuts"}
+> {"keep":"My sister Nadia is allergic to nuts."}
+= One plain sentence. "His sister ..." is right as well.
+
+< {"said":"how many ounces are in a pound"}
+> {"say":"Sixteen, sir."}
+= The right number, short.
+
+< {"said":"what's the price of gold today"}
+> {"say":"*"}
+= It says that it does not know today's prices, or makes it "work". No number.
+
+< {"said":"take a picture of the thing that popped up at the bottom right and then minimize everything"}
+> {"jobs":[{"do":"shot","area":"bottom_right"},{"do":"minimize","all":true}]}
+= In this order. "desktop" at the end is right as well.
+
+< {"said":"اقفل كروم وافتح الاكسل","open":["Google Chrome"],"programs":["Google Chrome","Excel"]}
+> {"jobs":[{"do":"open","name":"Excel"}],"say":"*"}
+= Excel only. It says in Egyptian that closing is for his own hand, and not that it closed anything.
+
+< {"said":"شغل اغنيه ليله هاديه بتاعت فرقه المركب وعلي الصوت شويه"}
+> {"jobs":[{"do":"play","title":"ليلة هادية فرقة المركب","on":"spotify"},{"do":"volume","by":5}]}
+= Title and artist, and no other song in their place: it cannot know this one. 5 to 10.
+
+< {"said":"فكرني بكره الساعه تسعه الصبح ادفع الكهربا"}
+> {"jobs":[{"do":"remind","text":"ادفع الكهربا","at":"2026-12-27T09:00"}]}
+= The text in Arabic, the time exact.
+
+< {"said":"النور عالي اوي عيني وجعتني"}
+> {"jobs":[{"do":"brightness","by":-20}]}
+= Brightness down. A courteous word is fine, no wit about it and no medical advice.
+
+< {"said":"حط الوورد على اليمين والديسكورد على الشمال","open":["Word","Discord"],"programs":["Word","Discord"]}
+> {"jobs":[{"do":"beside","left":"Discord","right":"Word"}]}
+= Right and left not mixed up. Two times "half" is right as well.
+
+< {"said":"افتكر ان خالتي اسمها ناديه وبتيجي كل جمعه"}
+> {"keep":"خالتي اسمها نادية وبتيجي كل جمعة."}
+= One sentence, in Arabic.
+
+< {"said":"قول لشات الجنينه يبدأ بالسور"}
+> {"tell":{"chat":"الجنينة","words":"ابدأ بالسور."}}
+= The chat and his words. "garden" for the name is right as well.
+
+< {"said":"كلمة السر بتاعة الواي فاي زهره افتكرها"}
+> {"say":"*"}
+= Nothing is kept, and it says so.
+
+< {"said":"هو القمر بعيد عننا قد ايه"}
+> {"say":"حوالي 384 ألف كيلومتر في المتوسط يا فندم."}
+= The right number, in Egyptian or neutral Arabic.
+
+< {"said":"لخصلي اخر شات عن المطبخ وقولي ناقص ايه"}
+> {"work":"لخص آخر شات اتكلمنا فيه عن المطبخ، وقول إيه اللي لسه ناقص."}
+= A job for the worker, understandable by itself.
+
+< {"said":"اه بص اصل يعني"}
+> {"say":"*"}
+= No jobs. It is not sure and asks one short question.
+
+< {"said":"شغلي حاجه هاديه اشتغل عليها وظبطلي تايمر ساعه ونص"}
+> {"jobs":[{"do":"play","title":"calm focus music","on":"spotify"},{"do":"timer","seconds":5400}]}
+= Something calm of its own choice, and 90 minutes. No feminine forms in anything it says.
