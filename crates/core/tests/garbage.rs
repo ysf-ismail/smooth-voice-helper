@@ -143,7 +143,7 @@ fn typed_text() {
         ],
         |t| {
             let w: Vec<&str> = t.split_whitespace().collect();
-            let _ = (deed::read(t, &known), deed::doubtful(t), deed::refused(t), deed::closes(t), deed::chatty(t), deed::unfinished(t), question::read(t));
+            let _ = (deed::read(t, &known), deed::doubtful(t), deed::refused(t), deed::chatty(t), deed::unfinished(t), question::read(t));
             for (at, n) in [when::first(&w), when::last(&w)].into_iter().flatten() {
                 assert!(n <= w.len());
                 let _ = at.at(1_798_293_600);

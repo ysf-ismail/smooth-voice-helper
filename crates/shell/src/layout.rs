@@ -19,15 +19,28 @@ pub fn reach(st: &State) -> f32 {
     LINE + look::of(st).pill / 2.0
 }
 
+/// How far the pill that stands alone is from the top of the screen.
+pub const TOP: f32 = 8.0;
+/// The pill is the one for the top, with the orb in it.
+pub fn high(st: &State) -> bool {
+    st.cfg.bar.pill_top && st.cfg.bar.edge == Edge::Bottom
+}
+/// The pill stands alone at the top of this screen. It does so on the main one only, and with the bar at the top it is in
+/// the row up there already.
+pub fn pill_on_top(st: &State, monitor: isize) -> bool {
+    high(st) && (st.main_screen == 0 || st.main_screen == monitor)
+}
+
 /// Places in units of the interface, on a screen of `w`×`h` such units. Fills in `ctx.apps`.
 /// `grown`: an island that has turned into a panel of that size; the others make room for it.
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
+    let top = pill_on_top(st, ctx.monitor);
     let order: &Vec<_> = &st.cfg.bar.order.iter().copied().filter(|i| *i != Island::Desktop).collect();
     // The corner on the right is kept free, and as much on the left, so that the row stays in the middle.
     let l = look::of(st);
     let side = MARGIN + bar::CORNER + l.gap;
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
-    let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
+    let mut items: Vec<_> = order.iter().filter(|i| !(top && **i == Island::Pill)).map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
     // The apps take what the others leave.
     let n = st.tasks.len();
     let mut keys = bar::KEYS;
@@ -74,14 +87,21 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         // Panels grow away from the edge.
         (p.kind, rect(p.x, if bottom { line + rest / 2.0 - h } else { line - rest / 2.0 }, p.w, h))
     };
+    // It takes its width from the song or the message, and nobody makes room for it.
+    let alone = (top && order.contains(&Island::Pill)).then(|| {
+        let (w, h) = bar::size(st, sh, *ctx, Island::Pill);
+        (Island::Pill, rect(((ctx.w - w) / 2.0).round(), TOP, w, h))
+    });
     let corner = (Island::Desktop, rect(ctx.w - MARGIN - bar::CORNER, line - l.island / 2.0, bar::CORNER, l.island));
-    placed.into_iter().map(place).chain([corner]).collect()
+    placed.into_iter().map(place).chain(alone).chain([corner]).collect()
 }
 
 /// A panel of size `s` that floats next to `from`, away from the edge.
 pub fn above(st: &State, ctx: Ctx, from: Rect, s: (f32, f32), gap: f32) -> Rect {
     let x = (from.cx() - s.0 / 2.0).clamp(MARGIN, (ctx.w - s.0 - MARGIN).max(MARGIN));
     let y = if st.cfg.bar.edge == Edge::Bottom { from.y.min(ctx.h - reach(st) + 3.0) - gap - s.1 } else { from.bottom().max(reach(st) - 3.0) + gap };
+    // What belongs to the pill up there opens below it, also while it is only a line.
+    let y = if pill_on_top(st, ctx.monitor) && from.cy() < ctx.h / 2.0 { TOP + bar::swollen(st, ctx).map_or(look::of(st).pill, bar::swollen_height) + gap.min(8.0) } else { y };
     rect(x, y.clamp(MARGIN, (ctx.h - s.1 - MARGIN).max(MARGIN)), s.0, s.1)
 }
 /// A menu at a point: beside the pointer, or next to the bar, never off the screen.
@@ -133,6 +153,7 @@ mod tests {
     fn the_strip_stays_as_high_as_it_is() {
         use smooth_core::config::{Dress, Size};
         assert_eq!((STRIP, (STRIP * Size::Small.factor()).round()), (58.0, 51.0));
+        assert_eq!((Size::ExtraSmall.factor(), (STRIP * Size::ExtraSmall.factor()).round()), (0.76, 44.0));
         let sh = shared();
         for (edge, message, look) in [(Edge::Bottom, false, Dress::Clear), (Edge::Bottom, true, Dress::Clear), (Edge::Top, false, Dress::Clear), (Edge::Bottom, true, Dress::Heart)] {
             let (mut ctx, mut st) = screen(1920.0, 1080.0);
@@ -158,16 +179,16 @@ mod tests {
         use smooth_core::tasks::Task;
         let sh = shared();
         let mut st = screen(0.0, 0.0).1;
-        st.cfg.general.size = Size::Small;
         st.cfg.bar.order = vec![Island::Claude, Island::Apps, Island::Pill, Island::Status, Island::Memory];
         st.tasks = (0..16).map(|i| Task { id: format!("app{i}"), windows: if i < 6 { vec![] } else { vec![i] }, pinned: i < 6 }).collect();
         st.battery = Some(smooth_platform::power::Battery { percent: 100, charging: true, plugged: true, saver: false, minutes: None });
         st.keyboard = 0x0409;
         st.track = Some(bar::tests::song());
         assert_eq!(st.pill(), Pill::Media);
-        for (px, most, look) in [(1920.0, 16, Dress::Clear), (1366.0, 4, Dress::Clear), (1920.0, 16, Dress::Heart), (1366.0, 4, Dress::Heart)] {
-            st.cfg.bar.look = look;
-            let mut ctx = screen(px / Size::Small.factor(), 900.0).0;
+        let cases = [(1920.0, 16, Dress::Clear), (1366.0, 4, Dress::Clear), (1920.0, 16, Dress::Heart), (1366.0, 4, Dress::Heart)];
+        for (size, (px, most, look)) in [Size::Small, Size::ExtraSmall].into_iter().flat_map(|s| cases.map(|c| (s, c))) {
+            (st.cfg.bar.look, st.cfg.general.size) = (look, size);
+            let mut ctx = screen(px / size.factor(), 900.0).0;
             let v = islands(&st, &sh, &mut ctx, None);
             assert!(ctx.apps >= most, "{} programs on {px}", ctx.apps);
             assert_eq!(v.len(), 6, "all islands are there on {px}, and the corner");
@@ -213,6 +234,62 @@ mod tests {
         seen.dedup();
         // First back goes, then next, and only then the islands.
         assert_eq!(seen[..4], [(0, 0), (1, 0), (2, 0), (2, 1)], "{seen:?}");
+    }
+    #[test]
+    fn the_pill_can_stand_alone_at_the_top() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        let before = islands(&st, &sh, &mut ctx, None);
+        st.cfg.bar.pill_top = true;
+        let v = islands(&st, &sh, &mut ctx, None);
+        let pill = v.iter().find(|i| i.0 == Island::Pill).unwrap().1;
+        assert_eq!((pill.y, pill.h), (TOP, look::of(&st).pill));
+        assert!((pill.cx() - 960.0).abs() <= 1.0, "{pill:?}");
+        assert_eq!(v.len(), before.len());
+        // The others stay at the bottom, in the middle without it.
+        let row: Vec<_> = v.iter().filter(|i| !matches!(i.0, Island::Pill | Island::Desktop)).map(|i| i.1).collect();
+        assert!(row.iter().all(|r| r.cy() == 1080.0 - STRIP / 2.0), "{row:?}");
+        assert!((row[0].x - (1920.0 - row[row.len() - 1].right())).abs() <= 1.0, "{row:?}");
+        // What belongs to it opens downwards.
+        let r = above(&st, ctx, pill, (456.0, 500.0), 10.0);
+        assert!(r.y >= pill.bottom() && r.bottom() < 1080.0, "{r:?}");
+        // With the bar at the top the pill is in that row, and another screen keeps its bar as it is.
+        st.cfg.bar.edge = Edge::Top;
+        assert!(!pill_on_top(&st, 0));
+        (st.cfg.bar.edge, st.main_screen) = (Edge::Bottom, 7);
+        assert!(pill_on_top(&st, 7) && !pill_on_top(&st, 8));
+    }
+    /// Or it would lose the pointer by growing, shrink, get it back, and flicker.
+    #[test]
+    fn the_large_pill_covers_the_small_one() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        st.cfg.bar.pill_top = true;
+        let pill = |st: &State, ctx: &mut Ctx| islands(st, &sh, ctx, None).into_iter().find(|i| i.0 == Island::Pill).unwrap().1;
+        for (n, scale) in (0..3).flat_map(|n| [0.88_f32, 1.1, 1.32, 2.0].map(|s| (n, s))) {
+            (st.speaking, st.track) = (None, None);
+            match n {
+                1 => st.track = Some(bar::tests::song()),
+                2 => st.speaking = Some("A sentence that is a good deal longer than the pill is ever wide, so it takes a second line and ends there".into()),
+                _ => {}
+            }
+            st.swollen = None;
+            let small = pill(&st, &mut ctx);
+            st.swollen = Some(crate::state::Swollen { monitor: 0, orb: smooth_core::orb::large(scale) });
+            let large = pill(&st, &mut ctx);
+            assert!(large.x <= small.x && large.right() >= small.right() && large.y == small.y, "{small:?} {large:?}");
+            assert!(large.bottom() > small.bottom() + 70.0 && large.bottom() < 300.0, "{large:?}");
+            assert!((large.cx() - 960.0).abs() <= 1.0, "{large:?}");
+            // A window that lies under the small one only is what counts, and what opens goes below.
+            assert_eq!(bar::at_rest(&st, &sh, ctx, Island::Pill), (small.w, small.h));
+            assert!(above(&st, ctx, large, (456.0, 500.0), 10.0).y >= large.bottom());
+            // The orb of another screen, or of a pill that is in the row, is as it was.
+            st.swollen = Some(crate::state::Swollen { monitor: 9, orb: 145.0 });
+            assert_eq!(pill(&st, &mut ctx), small);
+        }
+        st.cfg.bar.pill_top = false;
+        st.swollen = Some(crate::state::Swollen { monitor: 0, orb: 145.0 });
+        assert_eq!(pill(&st, &mut ctx).h, look::of(&st).pill);
     }
     #[test]
     fn panels_and_menus_stay_on_the_screen() {

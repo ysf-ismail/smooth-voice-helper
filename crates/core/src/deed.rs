@@ -1,6 +1,6 @@
 //! What is to be done when somebody asks for more than opening something: "open Spotify and play Through the Wire by Kanye
-//! West", "set a timer for ten minutes". Nothing in here does anything, and there is nothing among it that deletes, sends,
-//! buys or switches the computer off.
+//! West", "set a timer for ten minutes". Nothing in here does anything, and there is nothing among it that deletes, sends
+//! or buys. What switches something off is only shown until he has said yes (`brain::needs_yes`).
 //!
 //! A sentence goes through it once. `read` takes it apart where one order ends and the next begins, and `one` reads each
 //! part: first whether all of it stands in the table `WHOLE`, then one small function for each kind of order. Every one of
@@ -48,8 +48,16 @@ pub enum Deed {
     /// Hundredths, 10..=100. A black screen cannot be read, so there is no less.
     Bright(u8),
     Brighter(i32),
-    /// Only switching on. Off comes later, and waits for a hand.
     On(Radio),
+    /// Waits for his yes.
+    Off(Radio),
+    /// Ask one program to close, as its cross would. It is never ended by force. The name is what was said.
+    Close(String),
+    Lock,
+    /// These three wait for his yes.
+    Sleep,
+    Restart,
+    ShutDown,
     /// Seconds.
     MoreTime(i64),
     TimerStop,
@@ -193,6 +201,14 @@ const WHOLE: &[(Deed, &[&str])] = &[
     (Deed::Window(Move::Desktop), &["وريني الديسكتوب", "وريني الديسك توب", "وريني سطح المكتب", "اظهر سطح المكتب", "اظهر الديسكتوب", "هات سطح المكتب", "هات الديسكتوب"]),
     (Deed::Window(Move::Back), &["put it back", "put them back", "put it back where it was", "put them back where they were", "put everything back", "put everything back where it was", "put that back", "move it back", "move them back"]),
     (Deed::Window(Move::Back), &["رجعه زي ما كان", "رجعها زي ما كانت", "رجعهم زي ما كانوا", "رجع كل حاجه زي ما كانت", "رجعه مكانه", "رجعها مكانها", "رجعهم مكانهم", "رجع الشباك مكانه"]),
+    (Deed::Lock, &["lock", "lock the computer", "lock the laptop", "lock the pc", "lock the screen", "lock my computer", "lock my laptop", "lock my pc", "lock my screen", "lock it now", "lock this computer", "lock this laptop"]),
+    (Deed::Lock, &["اعمل لوك", "اقفل الشاشه", "قفل الشاشه", "اقفلي الشاشه"]),
+    (Deed::Sleep, &["sleep", "go to sleep", "put the computer to sleep", "put the laptop to sleep", "put the pc to sleep", "put it to sleep", "sleep the computer", "sleep the laptop"]),
+    (Deed::Sleep, &["نيم الجهاز", "نيم اللابتوب", "نيم الكمبيوتر", "اعمل سليب"]),
+    (Deed::Restart, &["restart", "reboot", "restart the computer", "restart the laptop", "restart the pc", "restart my computer", "restart my laptop", "restart my pc", "reboot the computer", "reboot the laptop", "reboot the pc"]),
+    (Deed::Restart, &["اعمل ريستارت", "رستر الجهاز", "ريستارت للجهاز", "اعمل ريستارت للجهاز", "اعمل ريستارت للابتوب"]),
+    (Deed::ShutDown, &["shut down", "shutdown", "shut down the computer", "shut down the laptop", "shut down the pc", "shut down my computer", "shut down my laptop", "shut down my pc", "turn off the computer", "turn off the laptop", "turn off the pc", "turn off my computer", "turn off my laptop", "turn off my pc", "turn the computer off", "turn the laptop off"]),
+    (Deed::ShutDown, &["اقفل الجهاز", "اقفل اللابتوب", "اقفل الكمبيوتر", "اطفي الجهاز", "اطفي اللابتوب", "اطفي الكمبيوتر", "طفي الجهاز", "طفي اللابتوب", "طفي الكمبيوتر"]),
     (Deed::Memory, &["what do you know about me", "what do you remember about me", "what do you remember", "what have you remembered", "what you know about me", "show me what you know about me", "show me what you remember", "tell me what you know about me", "open your memory", "show me your memory"]),
     (Deed::Memory, &["تعرف ايه عني", "انت تعرف ايه عني", "عارف ايه عني", "انت عارف ايه عني", "فاكر ايه عني", "انت فاكر ايه عني", "تعرفي ايه عني", "وريني تعرف ايه عني", "ايه اللي تعرفه عني", "ايه اللي انت عارفه عني", "بتعرف ايه عني"]),
 ];
@@ -289,11 +305,12 @@ const SOFT: &[&str] = &["listen to", "watch", "put on"];
 
 /// What is only for his own hand.
 const REFUSED: &[&str] = &[
-    "delete", "erase", "send", "buy", "pay", "shut down", "shutdown", "restart the", "restart my", "reboot", "turn off the computer", "turn off the laptop", "turn off the pc", "turn off my computer", "turn off my laptop", "turn off my pc", "turn the computer off", "turn the laptop off", //
-    "log out", "log in", "sign out", "sign in", "lock the", "lock my", //
+    "delete", "erase", "send", "buy", "pay", "log out", "log in", "sign out", "sign in", //
     "امسح", "امسحي", "امسحلي", "تمسح", "تمسحلي", "احذف", "احذفي", "تحذف", "ابعت", "ابعتي", "ابعتلي", "تبعت", "تبعتلي", "اشتري", "اشتريلي", "تشتري", "تشتريلي", "ادفع", "ادفعلي", "تدفع", //
-    "اقفل الجهاز", "اقفل اللابتوب", "اقفل الكمبيوتر", "تقفل الجهاز", "تقفل اللابتوب", "تقفل الكمبيوتر", "اطفي الجهاز", "اطفي اللابتوب", "اطفي الكمبيوتر", "طفي الجهاز", "طفي اللابتوب", "طفي الكمبيوتر", "تطفي الجهاز", "تطفي اللابتوب", "اعمل ريستارت", "سجل دخول", "سجل خروج",
+    "سجل دخول", "سجل خروج",
 ];
+/// What a radio is switched off with.
+const OFF: &[&str] = &["turn off", "switch off", "disable", "اقفل", "اقفلي", "قفل", "اطفي", "طفي"];
 const CLOSE: &[&str] = &["close", "quit", "exit", "اقفل", "اقفلي", "اقفللي", "قفل", "تقفل", "تقفللي", "سكر"];
 /// Somebody corrects himself.
 const DOUBT: &[&str] = &[
@@ -747,19 +764,23 @@ fn level(w: &[&str]) -> Option<Deed> {
     }
 }
 
-/// Wi-Fi and Bluetooth, and only on.
+/// Wi-Fi and Bluetooth, on and off.
 fn radio(w: &[&str]) -> Option<Deed> {
     const WIFI: &[&str] = &["wifi", "wi-fi", "wi fi", "the wifi", "the wi-fi", "the wi fi", "my wifi", "الواي فاي", "واي فاي", "الوايفاي", "وايفاي", "ال wifi", "ال wi-fi", "ال wi fi", "الwifi", "الwi-fi"];
     const BLUETOOTH: &[&str] = &["bluetooth", "the bluetooth", "my bluetooth", "blue tooth", "البلوتوث", "بلوتوث", "ال bluetooth", "الbluetooth"];
     let on = begins(w, &["turn on", "switch on", "enable", "activate", "شغل", "شغلي", "شغللي", "تشغل", "تشغللي", "افتح", "افتحي", "افتحلي", "تفتح", "تفتحلي", "ولع"]);
+    let off = begins(w, OFF);
     let after = ends(w, &["on", "back on"]);
-    let r = match (on, after) {
-        (0, 0) => return None,
-        (0, n) => &w[begins(w, &["turn", "switch", "put"])..w.len() - n],
-        (n, _) => &w[n..],
+    let gone = ends(w, &["off"]);
+    let (r, deed): (_, fn(Radio) -> Deed) = match (on, off, after, gone) {
+        (0, 0, 0, 0) => return None,
+        (0, 0, n, 0) => (&w[begins(w, &["turn", "switch", "put"])..w.len() - n], Deed::On),
+        (0, 0, _, n) => (&w[begins(w, &["turn", "switch"])..w.len() - n], Deed::Off),
+        (0, n, ..) => (&w[n..], Deed::Off),
+        (n, ..) => (&w[n..], Deed::On),
     };
     let is = |list| !r.is_empty() && all_of(r, list);
-    is(WIFI).then_some(Radio::Wifi).or(is(BLUETOOTH).then_some(Radio::Bluetooth)).map(Deed::On)
+    is(WIFI).then_some(Radio::Wifi).or(is(BLUETOOTH).then_some(Radio::Bluetooth)).map(deed)
 }
 
 /// A picture of the screen, or of a part of it: "take a screenshot of the top right corner", «صور الشاشة كلها».
@@ -1057,6 +1078,17 @@ fn exactly(text: &str, w: &[&str], known: &dyn Fn(&str) -> bool, stop: &dyn Fn(&
             return Some(deed);
         }
     }
+    // Only programs there are, and all of those that are named: "close it" says nothing.
+    let n = begins(w, CLOSE);
+    if n > 0 && n < w.len() {
+        let r = rest(n);
+        if let Some(name) = called(r, known) {
+            return Some(Deed::Close(name));
+        }
+        if names(r, known, stop).is_some() {
+            return Some(Deed::Close(r.join(" ")));
+        }
+    }
     if let Some(m) = window(w, known, stop) {
         return Some(Deed::Window(m));
     }
@@ -1256,6 +1288,13 @@ pub fn read(text: &str, known: &dyn Fn(&str) -> bool) -> Option<Vec<Deed>> {
                 continue;
             }
         }
+        if let Deed::Close(name) = &d {
+            let n = begins(bare, CLOSE);
+            if let Some(several) = names(polite(&bare[n..]), known, &stop).filter(|v| n > 0 && v.len() > 1 && !known(name)) {
+                out.extend(several.into_iter().map(Deed::Close));
+                continue;
+            }
+        }
         // "Open YouTube and search for cats" is one thing.
         if let Some(Deed::Open(before)) = out.last() {
             let on = which(&words(before));
@@ -1337,7 +1376,7 @@ fn off(w: &[&str]) -> bool {
     some
 }
 /// What an order begins with. A single word of `WHOLE` may be anything: "The Sound and Silence".
-const FRONTS: &[&[&str]] = &[OPEN, PROGRAM, PLAY, WATCH, WISHED, SEARCH, PAUSE, RESUME, NEXT, TIMER, REMIND, WAKE_ME, MINIMIZE, MAXIMIZE, FRONT, BEGIN];
+const FRONTS: &[&[&str]] = &[OPEN, CLOSE, OFF, PROGRAM, PLAY, WATCH, WISHED, SEARCH, PAUSE, RESUME, NEXT, TIMER, REMIND, WAKE_ME, MINIMIZE, MAXIMIZE, FRONT, BEGIN];
 /// The first words of all of these. Every word of a sentence is asked whether an order begins with it, and most do not.
 static FIRST: LazyLock<HashSet<String>> = LazyLock::new(|| {
     let whole = WHOLE.iter().flat_map(|w| w.1).filter(|p| p.contains(' '));
@@ -1396,16 +1435,6 @@ pub fn refused(text: &str) -> bool {
     let w = greeted(&all);
     begins(w, REFUSED) > 0 && longest(w, WHOLE).is_none_or(|(_, n)| n < polite(w).len())
 }
-/// Whether it asks to close a program or a window: "close Chrome". Only the line "Close it by hand" comes of it.
-pub fn closes(text: &str) -> bool {
-    let all = words(text);
-    let w = polite(greeted(&all));
-    let n = begins(w, CLOSE);
-    // «اقفل الصوت» and «اقفل المزيكا» are orders, the Wi-Fi is no window, and "Close to You" is a song.
-    let radios = &["الواي فاي", "واي فاي", "الوايفاي", "البلوتوث", "بلوتوث", "النت", "to", "النور"];
-    n > 0 && n < w.len() && begins(&w[n..], radios) == 0 && !refused(text) && read(text, &|_| false).is_none()
-}
-
 /// Which title and which artist may be meant. "Stand by Me" has no artist called Me, or maybe it has.
 pub fn songs(said: &str) -> Vec<(String, Option<String>)> {
     let w: Vec<&str> = said.split_whitespace().collect();
@@ -1496,7 +1525,7 @@ mod tests {
     #[test]
     fn searching() {
         is("search youtube for funny cats", &[Search("funny cats".into(), YouTube)]);
-        is("google the weather in cairo", &[Search("the weather in cairo".into(), Google)]);
+        is("google the weather in lisbon", &[Search("the weather in lisbon".into(), Google)]);
         is("search for rust tutorials on youtube", &[Search("rust tutorials".into(), YouTube)]);
         is("look up best keyboards", &[Search("best keyboards".into(), Google)]);
     }
@@ -1741,7 +1770,7 @@ mod tests {
     }
     #[test]
     fn other_talk_does_nothing() {
-        for t in ["", "open chrome", "what a nice day", "how do i play the guitar", "what is a timer", "i love this song", "the volume of a sphere", "delete all my files", "shut down the computer", "next week we travel", "last night was fun"] {
+        for t in ["", "open chrome", "what a nice day", "how do i play the guitar", "what is a timer", "i love this song", "the volume of a sphere", "delete all my files", "next week we travel", "last night was fun"] {
             not(t);
         }
     }

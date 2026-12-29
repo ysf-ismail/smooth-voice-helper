@@ -78,7 +78,7 @@ pub struct Voice {
 pub const RATE: i32 = -8;
 pub const PITCH: i32 = -12;
 /// The voices of the helper, unless the settings name others.
-const NEURAL: [&str; 2] = ["en-GB-RyanNeural", "ar-EG-ShakirNeural"];
+const NEURAL: [&str; 2] = ["en-US-AvaMultilingualNeural", "en-US-AvaMultilingualNeural"];
 /// The voices of Windows, unless the settings name others that are there.
 const USUAL: [(&str, &str); 2] = [("George", "en"), ("Hoda", "ar")];
 /// The voices of Windows speak slowly by themselves.
@@ -87,7 +87,7 @@ fn pace(rate: i32) -> f64 {
     BRISK * (1.0 + f64::from(rate.clamp(-50, 50) - RATE) / 100.0)
 }
 /// Longer than this nobody waits for the helper.
-const PATIENCE: Duration = Duration::from_secs(6);
+const PATIENCE: Duration = Duration::from_secs(25);
 /// After so long without a word the thread goes, and all that was loaded with it.
 const REST: Duration = Duration::from_secs(60);
 /// How often it is looked whether somebody wants silence.
@@ -152,28 +152,17 @@ pub fn keep_greeting(text: &str, how: &How, dir: &Path) {
     thread("greeting", move || {
         std::thread::sleep(SETTLES);
         let on = || WISH.load(SeqCst) == wish;
-        // Without its package the helper says so once, and then it is a voice of Windows, under another name.
-        for _ in 0..2 {
-            let name = file_of(&text, &how);
-            if !on() || dir.join(&name).exists() {
-                break;
-            }
+        let name = file_of(&text, &how);
+        if on() && !dir.join(&name).exists() {
             let sound = if by(&how) == Engine::Helper {
-                match by_helper(&text, &how, &on) {
-                    Err(No::Missing) => {
-                        LACKING.store(true, SeqCst);
-                        continue;
-                    }
-                    // Another voice under this name would stay. So there is none, and it is tried again when one was wanted.
-                    s => s.ok(),
-                }
+                // Another voice under this name would stay. So there is none, and it is tried again when one was wanted.
+                by_helper(&text, &how, &on).map_err(note).ok()
             } else {
                 Lips::default().by_windows(&text, &how, &on).ok().flatten()
             };
             if let Some(s) = sound.filter(|_| on()) {
                 put(&s, &dir, &name);
             }
-            break;
         }
     });
 }
@@ -188,16 +177,23 @@ fn put(s: &Sound, dir: &Path, name: &str) {
         }
     }
 }
-/// Who makes it, as far as can be told before.
+/// Who makes it: the chosen one, also while it cannot.
 fn by(how: &How) -> Engine {
-    if how.engine == Engine::Helper && can_help() {
-        Engine::Helper
-    } else {
-        Engine::Windows
+    how.engine
+}
+/// Why the last sentence had no voice, for whoever looks: one line, and no word of what was to be said.
+fn note(no: No) {
+    if no == No::Missing {
+        LACKING.store(true, SeqCst);
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs());
+        let why = if no == No::Missing { "missing" } else { "failed" };
+        let _ = std::fs::write(PathBuf::from(local).join("Smooth").join("voice.txt"), format!("{why} {now}\n"));
     }
 }
 fn file_of(text: &str, how: &How) -> String {
-    kept(text, &[if by(how) == Engine::Helper { "helper" } else { "windows" }, &how.voice, &how.voice_ar], how.rate, how.pitch)
+    kept(text, &[if by(how) == Engine::Helper { "helper, film" } else { "windows" }, &how.voice, &how.voice_ar], how.rate, how.pitch)
 }
 /// Somebody begins to speak, so an answer may be wanted soon. The helper takes seconds to load what it needs, and that can
 /// happen while he is still speaking. Nothing goes out before there is a sentence. Does not wait.
@@ -337,7 +333,9 @@ impl Desk {
             let made = match &order.open {
                 None => mouth.make(&order.text, &order.how, &on),
                 // The helper takes seconds, and he waits.
-                Some(o) => (o.ready)().or_else(|| mouth.make(&order.text, &How { engine: Engine::Windows, ..order.how.clone() }, &on)).filter(|s| o.since.elapsed() < AT_ONCE && s.seconds() < GREETING),
+                // With the natural voice chosen, a greeting that is not made yet is left out: another voice greeting him
+                // sounded like a robot.
+                Some(o) => (o.ready)().or_else(|| mouth.make(&order.text, &How { engine: Engine::Windows, ..order.how.clone() }, &on).filter(|_| order.how.engine != Engine::Helper)).filter(|s| o.since.elapsed() < AT_ONCE && s.seconds() < GREETING),
             };
             let holds = Cell::new(false);
             let may = || {
@@ -513,15 +511,9 @@ struct Lips {
 }
 impl Mouth for Lips {
     fn make(&mut self, text: &str, how: &How, on: &dyn Fn() -> bool) -> Option<Sound> {
+        // The chosen voice or none: one of Windows does not take its place, and the words are on the screen.
         if how.engine == Engine::Helper {
-            match by_helper(text, how, on) {
-                Ok(s) => return Some(s),
-                Err(No::Missing) => LACKING.store(true, SeqCst),
-                Err(No::Failed) => {}
-            }
-            if !on() {
-                return None;
-            }
+            return by_helper(text, how, on).map_err(note).ok();
         }
         self.by_windows(text, how, on).ok().flatten()
     }
@@ -588,13 +580,18 @@ fn pick(all: &[Voice], wanted: &str, arabic: bool) -> Option<usize> {
 /// The helper as it was when this program was built. Another one is not started.
 const SPEAK: &str = include_str!("../../../ears/speak.py");
 /// Python and the script, by the same rules as the helper that listens (`voice::free`).
-fn helper() -> Option<(PathBuf, PathBuf)> {
+/// The Python that `ears.txt` names, if it is a `python.exe` on a drive of this laptop.
+pub(crate) fn python() -> Option<PathBuf> {
     let here = std::env::current_exe().ok()?.parent()?.to_path_buf();
     let text = std::fs::read_to_string(here.join("ears.txt")).ok()?;
     let python = PathBuf::from(text.lines().next()?.trim_start_matches('\u{feff}').trim());
-    let script = here.join("speak.py");
     let right = local(&python) && python.file_name().is_some_and(|n| n.eq_ignore_ascii_case("python.exe")) && python.is_file();
-    (right && std::fs::read_to_string(&script).ok()?.replace('\r', "") == SPEAK.replace('\r', "")).then_some((python, script))
+    right.then_some(python)
+}
+fn helper() -> Option<(PathBuf, PathBuf)> {
+    let python = python()?;
+    let script = std::env::current_exe().ok()?.parent()?.join("speak.py");
+    (std::fs::read_to_string(&script).ok()?.replace('\r', "") == SPEAK.replace('\r', "")).then_some((python, script))
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum No {
@@ -604,18 +601,17 @@ enum No {
     Failed,
 }
 fn by_helper(text: &str, how: &How, on: &dyn Fn() -> bool) -> std::result::Result<Sound, No> {
-    if LACKING.load(SeqCst) {
-        return Err(No::Missing);
-    }
     let (python, script) = helper().ok_or(No::Failed)?;
     let one = |r: Run| {
         let mut c = Command::new(&python);
         // Nothing from the folder it is started in, and nothing from the settings of Python.
         c.args(["-I", "-X", "utf8"]).arg(&script);
-        (c, request(&r.text, neural(if r.arabic { &how.voice_ar } else { &how.voice }, r.arabic), how.rate, how.pitch))
+        let voice = neural(if r.arabic { &how.voice_ar } else { &how.voice }, r.arabic);
+        (c, request(&r.text, if r.arabic { voice } else { quick(voice) }, how.rate, how.pitch))
     };
     let ready = SHOE.lock().unwrap().take().and_then(|mut s| s.fits().then_some(s));
     let said = answers(pieces(text).into_iter().map(one).collect(), ready, PATIENCE, on)?;
+    LACKING.store(false, SeqCst);
     // Silence is no answer.
     let parts: Option<Vec<Sound>> = said.iter().map(|b| wav(b).and_then(Sound::trimmed)).collect();
     parts.and_then(joined).ok_or(No::Failed)
@@ -628,6 +624,14 @@ fn pieces(text: &str) -> Vec<Run> {
         return vec![Run { arabic: in_arabic(text) || r.iter().any(|r| r.arabic), text: text.into() }];
     }
     r
+}
+/// A voice that speaks many languages takes three times as long as the one of the same person that only speaks English.
+/// What is not in Arabic letters does not need it.
+fn quick(name: &str) -> &str {
+    match name {
+        "en-US-AvaMultilingualNeural" => "en-US-AvaNeural",
+        n => n,
+    }
 }
 fn neural(name: &str, arabic: bool) -> &str {
     let fits = name.ends_with("Neural") && name.chars().all(|c| c.is_ascii_alphabetic() || c == '-');
@@ -901,14 +905,19 @@ mod tests {
         let (o, all) = open(ready(), false);
         let id = greet("short", o);
         assert_eq!((news(&rx), all.lock().unwrap().clone()), (Spoken::Ended(id), vec!["hold"]));
-        // There is no file: the voice of Windows, if it is quick, and otherwise nobody is even asked.
+        // There is no file, and his is the voice of the helper: no other one greets him, and nobody is even asked.
         let (o, all) = open(None, true);
         let id = greet("short", o);
+        assert_eq!((news(&rx), all.lock().unwrap().len()), (Spoken::Ended(id), 0));
+        // With a voice of Windows chosen, it is made now, if that is quick, and otherwise nobody is even asked.
+        let plain = |text: &str, o| d.say(text, &How::default(), Some(o), post.clone(), || Dumb);
+        let (o, all) = open(None, true);
+        let id = plain("short", o);
         assert_eq!((news(&rx), news(&rx)), (Spoken::Began(id, 0.02), Spoken::Ended(id)));
         assert_eq!(all.lock().unwrap().len(), 2);
         for text in ["late", "impossible"] {
             let (o, all) = open(None, true);
-            let id = greet(text, o);
+            let id = plain(text, o);
             assert_eq!((news(&rx), all.lock().unwrap().len()), (Spoken::Ended(id), 0), "{text}");
         }
         // Nor one that would still be speaking when it is heard again.

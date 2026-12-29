@@ -35,6 +35,7 @@ The sound is neither kept nor sent: it lives in the memory of this process and g
     ears.py                          listen once
     ears.py --wake <folder>          wait for "Hey Claude" first; the folder holds the three files of the wake word
     ears.py --anybody ...            the same without asking whose voice it is
+    ears.py --whose <folder>         no wake word, but what somebody else says ends it as "other"
     ears.py --name <file> ...        the file of the wake word in that folder: hey_claude.npz, or hey_gemini.npz for whoever has
                                      Gemini as a helper. Without this it is the first one
     ears.py --greet ...              say "alone", so that whoever only says the name can be greeted
@@ -741,6 +742,16 @@ def main():
     if model == MODELS[1]:
         CALL, CALL_AR, TALK = called(*GEMINI)
     whose, last = None, []
+    mine = option('--whose')
+    if mine and not wake:
+        # For a yes and for what follows a reply. Without the learned voice nothing may listen like that.
+        if not Whose.there(mine):
+            end('engine')
+        try:
+            whose = Whose(mine)
+        except Exception as e:
+            print(type(e).__name__, e, file=sys.stderr)
+            end('engine')
     greets, told_alone = False, threading.Event()
 
     def owner():
@@ -866,6 +877,7 @@ def main():
             if enough and max(own, both) < whose.line['talk']:
                 end('other')
             # In between, the bar is told nothing: then it waits for a click, and Claude is not asked.
+            note(wake, 'enough %d, his words only %d, first second %.2f' % (enough, ours, -1 if head is None else whose.like(head, 'talk')))
             if enough and ours and (head is None or whose.like(head, 'talk') >= SOME) and (own >= ALONE or led and own >= SOME and both >= BOTH):
                 say('his')
         if len(texts) > 1:

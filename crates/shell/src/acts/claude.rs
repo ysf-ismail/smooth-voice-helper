@@ -9,6 +9,7 @@ use crate::outside::Out;
 use crate::state::*;
 use crate::views::topic;
 use smooth_core::brain::{self, Before, By, Go};
+use smooth_core::config::Config;
 use smooth_core::i18n::tr;
 use smooth_core::reply::{self, Answer};
 use smooth_core::speech::What as Aloud;
@@ -19,7 +20,13 @@ use smooth_platform::{speak, util, voice};
 use std::time::{Duration, Instant};
 
 /// An answer that comes later than this is not carried out by itself: by then he may be doing something else.
+/// And so long for a sentence of his own voice that he is still waiting for.
+const LATE_FOR_HIM: Duration = Duration::from_secs(20);
 const LATE: Duration = Duration::from_secs(6);
+/// Whether an answer that took so long is too late to be carried out by itself.
+pub(super) fn late(itself: bool, voice: Option<bool>, waited: Duration) -> bool {
+    waited > if itself && voice == Some(true) { LATE_FOR_HIM } else { LATE }
+}
 /// After two failures in a row it is left alone for so long.
 const RESTS: Duration = Duration::from_secs(600);
 /// What was said longer ago than this does not go out with a question.
@@ -42,6 +49,8 @@ pub struct Mind {
     before: Vec<(Instant, Before)>,
     /// The number of the last job of the worker.
     last: u32,
+    /// The jobs that are being looked at.
+    pub trial: Option<super::check::Trial>,
 }
 impl Mind {
     /// What was said and done just now, for questions like "and louder?".
@@ -59,11 +68,24 @@ impl Mind {
             self.note(said, &h.title, now);
         }
     }
+    /// Another one answers from now on: what was said before does not go out again.
+    pub fn settings_changed(&mut self, was: &Config, now: &Config) {
+        if was.ai.maker != now.ai.maker {
+            self.before.clear();
+        }
+    }
+    /// Whether it went for `ai.anyone`.
+    fn asked_by(&mut self, anyone: bool) {
+        if let Some(a) = &mut self.asked {
+            a.anyone = anyone;
+        }
+    }
     /// The hand has done something since he was asked, so what comes back is not done by itself any more.
     pub fn by_hand(&mut self) {
         if let Some(a) = &mut self.asked {
             a.itself = false;
         }
+        self.trial = None;
     }
     fn recent(&self, now: Instant) -> Vec<Before> {
         self.before.iter().filter(|b| now.saturating_duration_since(b.0) < RECENT).map(|b| b.1.clone()).collect()
@@ -74,6 +96,7 @@ impl State {
     /// This sentence is on its way.
     fn asks(&mut self, m: &mut Mind, id: u32, said: &str, itself: bool, now: Instant) {
         m.asked = Some(Asked { id, since: now, itself, anyone: false });
+        m.trial = None;
         (self.brain, self.brain_said) = (Brain::Thinking(now), said.into());
     }
     /// The line says something else now, or the panel is gone: what comes back for the old one is nobody's business.
@@ -88,10 +111,12 @@ impl State {
         match r {
             Ok(answer) => {
                 m.failures = 0;
-                let late = now.saturating_duration_since(asked.since) > LATE;
+                // In his own voice, with the panel still open and nothing done by hand, he is still waiting for it.
+                let late = late(asked.itself, self.voice, now.saturating_duration_since(asked.since));
                 let go = if asked.itself { brain::may(self.by, self.voice, &answer, &self.brain_said, late) } else { Go::Wait };
                 // Where there is nothing to do, he may say at once what he has to say.
                 let done = answer.deeds.is_empty();
+                self.confirm = None;
                 if let Some(say) = answer.say.as_ref().filter(|_| done && !asked.anyone) {
                     m.note(&self.brain_said, say, now);
                 }
@@ -137,8 +162,19 @@ impl State {
     fn says_of(&self, go: Go) -> Option<Aloud> {
         match &self.brain {
             Brain::Trouble(t) => Some(Aloud::Failed(speak::fault(*t))),
+            Brain::Answer { answer, done } if !answer.missed.is_empty() && (*done || go == Go::Now) => {
+                let part = tr("Not done: {}").replace("{}", &answer.missed.join(", "));
+                Some(Aloud::Reply(answer.say.iter().filter(|_| *done).chain([&part]).cloned().collect::<Vec<_>>().join(" ")))
+            }
             Brain::Answer { answer, done: true } => answer.say.clone().map(Aloud::Reply),
             Brain::Answer { .. } if go != Go::Now => Some(Aloud::Waits),
+            _ => None,
+        }
+    }
+    /// What of his last answer was left out, as he is told it.
+    pub(crate) fn left_out(&self) -> Option<String> {
+        match &self.brain {
+            Brain::Answer { answer, .. } if !answer.missed.is_empty() => Some(tr("Not done: {}").replace("{}", &answer.missed.join(", "))),
             _ => None,
         }
     }
@@ -195,6 +231,7 @@ impl State {
     }
 }
 
+
 /// How a job of the worker went, for the pill and the message: that it is done, or why it is not. `None` while it is at it.
 fn went(j: &Job) -> Option<String> {
     Some(match j.answer.as_ref()? {
@@ -224,12 +261,38 @@ fn first_words(said: &str) -> String {
 }
 
 impl App {
-    fn claude(&self) -> Setup {
+    pub(super) fn claude(&self) -> Setup {
         Setup::of(&self.st.cfg.ai)
     }
     /// Whether he may be asked at all. Automatic checks never start him.
-    fn may_ask(&self) -> bool {
+    pub(super) fn may_ask(&self) -> bool {
         self.st.cfg.ai.brain && !self.run.hands_off && !self.locked && !self.playing && self.st.brain_rests.is_none_or(|t| t <= Instant::now())
+    }
+    /// What goes to the quick half. `report`: what came of the round before.
+    /// `anyone`: nobody knows who asks.
+    fn question_line(&mut self, said: &str, report: Vec<brain::Report>, anyone: bool) -> String {
+        let now = Instant::now();
+        let mut open: Vec<String> = vec![];
+        for w in self.st.wins.iter().filter(|w| !w.minimized).chain(self.st.wins.iter().filter(|w| w.minimized)) {
+            if let Some(name) = self.st.owner.get(&w.hwnd).map(|id| self.st.app_name(id)).filter(|n| !open.contains(n)) {
+                open.push(name);
+            }
+        }
+        let ask = brain::Ask {
+            said: said.into(),
+            now: util::local_now(),
+            open,
+            programs: self.st.apps.iter().map(|a| a.name.clone()).collect(),
+            before: self.mind.recent(now),
+            know: [store::read(&file(brain::MEMORY)), crate::replies::outside_now(&self.st).filter(|_| smooth_core::question::about_outside(said))].into_iter().flatten().collect::<Vec<_>>().join("\n"),
+            report,
+        };
+        brain::question(&if anyone { ask.for_anyone() } else { ask })
+    }
+    /// The question goes to the quick half.
+    pub(super) fn send_quick(&mut self, said: &str, report: Vec<brain::Report>, anyone: bool) -> u32 {
+        let line = self.question_line(said, report, anyone);
+        claude::ask(&Setup { anyone, ..self.claude() }, line, self.link.post(Msg::Brain))
     }
     /// Send this sentence out. `itself`: it was heard, and nobody pressed anything for it.
     pub fn ask_here(&mut self, said: &str, itself: bool) {
@@ -245,29 +308,25 @@ impl App {
         // What is on the line stays there until the answer comes.
         self.hush();
         let now = Instant::now();
-        let mut open: Vec<String> = vec![];
-        for w in self.st.wins.iter().filter(|w| !w.minimized).chain(self.st.wins.iter().filter(|w| w.minimized)) {
-            if let Some(name) = self.st.owner.get(&w.hwnd).map(|id| self.st.app_name(id)).filter(|n| !open.contains(n)) {
-                open.push(name);
-            }
+        let turn = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        if let Some(say) = smooth_core::small::talk(said, turn) {
+            // The numbers of real questions count up from 0.
+            let id = u32::MAX - (turn % 1000) as u32;
+            self.st.asks(&mut self.mind, id, said, itself, now);
+            self.mind.asked_by(anyone);
+            return self.brain_news(News::Quick(id, Ok(format!("{{\"say\":\"{say}\"}}"))));
         }
-        let ask = brain::Ask {
-            said: said.into(),
-            now: util::local_now(),
-            open,
-            programs: self.st.apps.iter().map(|a| a.name.clone()).collect(),
-            before: self.mind.recent(now),
-            know: store::read(&file(brain::MEMORY)).unwrap_or_default(),
-        };
-        let line = brain::question(&if anyone { ask.for_anyone() } else { ask });
-        let id = claude::ask(&Setup { anyone, ..self.claude() }, line, self.link.post(Msg::Brain));
+        let id = self.send_quick(said, vec![], anyone);
         self.st.asks(&mut self.mind, id, said, itself, now);
-        if let Some(a) = &mut self.mind.asked {
-            a.anyone = anyone;
-        }
+        self.mind.asked_by(anyone);
         self.brain_changed();
     }
     fn brain_changed(&mut self) {
+        self.rows_anew();
+        self.dirty |= topic::SEARCH | topic::PILL;
+    }
+    /// The rows are made again though he did nothing.
+    pub(crate) fn rows_anew(&mut self) {
         let marked = |st: &State| st.results.get(st.selected).map(|h| h.act.clone());
         let was = marked(&self.st);
         self.refresh_search();
@@ -275,10 +334,13 @@ impl App {
             // An Enter that is on its way already was not meant for it.
             self.ears.since = Some(Instant::now());
         }
-        self.dirty |= topic::SEARCH | topic::PILL;
     }
     /// The line in Ask is a different one. What was asked about the old one does not matter any more.
     pub fn line_changed(&mut self) {
+        if self.st.brain_said != self.st.draft(Field::Search).trim() {
+            self.st.confirm = None;
+            self.ears.then = None;
+        }
         if self.st.brain_said != self.st.draft(Field::Search).trim() && (self.mind.asked.is_some() || self.st.brain != Brain::Rest) {
             self.st.forget_question(&mut self.mind);
         }
@@ -288,6 +350,13 @@ impl App {
         let said = self.st.draft(Field::Search).trim();
         let wanted = self.st.brain == Brain::Rest && self.st.offers() && brain::worth(said);
         if wanted && self.may_ask() {
+            claude::warm(&self.claude());
+        }
+    }
+    /// Somebody is about to say something: the program that answers is started now. Nothing is sent to it. Not where only Enter
+    /// would send it: the name is sometimes heard where nobody has said it.
+    pub(crate) fn warm_early(&mut self) {
+        if self.may_ask() && (self.st.by == By::Hand || self.st.cfg.ai.anyone || voice::knows_him()) {
             claude::warm(&self.claude());
         }
     }
@@ -301,11 +370,13 @@ impl App {
     pub fn forget_claude(&mut self) {
         claude::forget();
         self.st.forget_question(&mut self.mind);
+        (self.st.confirm, self.ears.then, self.mind.trial) = (None, None, None);
         self.brain_changed();
     }
     /// The panel is gone.
     pub fn panel_left(&mut self) {
         self.st.forget_question(&mut self.mind);
+        (self.st.confirm, self.ears.then) = (None, None);
         self.st.drop_read();
     }
     /// For the next question: what is on the line, and what is done about it.
@@ -334,6 +405,9 @@ impl App {
         let now = Instant::now();
         match n {
             News::Quick(id, r) => {
+                if self.retried(id, &r) {
+                    return;
+                }
                 let r = r.and_then(|t| {
                     reply::read(&t, util::local_now()).map_err(|why| {
                         // Why, and never what was in it.
@@ -343,13 +417,30 @@ impl App {
                 });
                 let r = r.map(|a| self.st.cfg.ai.maker.takes(a));
                 let Some(go) = self.st.comes_back(&mut self.mind, id, r, now) else { return };
+                let said = self.st.brain_said.clone();
+                let missed = match &self.st.brain {
+                    Brain::Answer { answer, .. } => answer.missed.join(", "),
+                    Brain::Trouble(Trouble::Nonsense) => "the answer made no sense".into(),
+                    _ => String::new(),
+                };
+                if !missed.is_empty() {
+                    self.miss(&said, &missed);
+                }
                 let aloud = self.st.says_of(go);
                 self.brain_changed();
                 if go == Go::Now && !self.is_locked() {
                     self.do_answer();
                 }
+                if go == Go::Ask && !self.is_locked() && self.ask_about_answer() {
+                    return;
+                }
+                let replied = matches!(aloud, Some(Aloud::Reply(_)));
                 if let Some(what) = aloud {
                     self.speak(what);
+                }
+                // Only after a reply that is really being spoken.
+                if replied && self.mouth.speaks() && self.mouth.by_voice() {
+                    self.ears.then = Some(crate::hear::For::FollowUp);
                 }
             }
             News::Work(w) => {
@@ -398,6 +489,25 @@ impl App {
         self.chosen(act, title);
     }
 
+    /// The jobs of the answer, as one thing to say yes to: all that would happen.
+    fn ask_about_answer(&mut self) -> bool {
+        if self.panel() != Some(&What::Ask) {
+            return false;
+        }
+        let mut acts = vec![];
+        for h in self.st.results.iter().filter(|h| crate::search::helps(h)) {
+            match &h.act {
+                Act::Do(v) => acts.extend(v.iter().cloned()),
+                a @ (Act::Work(_) | Act::Keep(_) | Act::Tell(..)) => acts.push(a.clone()),
+                _ => {}
+            }
+        }
+        if acts.is_empty() {
+            return false;
+        }
+        self.ask_yes(acts);
+        true
+    }
     /// Give the worker a job.
     pub fn work(&mut self, job: String) {
         let s = self.claude();
@@ -490,6 +600,23 @@ mod tests {
     }
 
     #[test]
+    fn another_maker_forgets_what_was_said() {
+        let now = Instant::now();
+        let kept = |change: &dyn Fn(&mut Config)| {
+            let was = Config::default();
+            let mut is = was.clone();
+            change(&mut is);
+            let mut m = Mind::default();
+            m.note("a question", "an answer", now);
+            m.settings_changed(&was, &is);
+            m.recent(now).len()
+        };
+        assert_eq!(kept(&|_| {}), 1);
+        assert_eq!(kept(&|c| c.ai.maker = smooth_core::config::Maker::Gemini), 0);
+        assert_eq!(kept(&|c| c.home.todo = false), 1);
+        assert!(include_str!("../app.rs").contains("self.mind.settings_changed(&was, &now);"));
+    }
+    #[test]
     fn an_answer_to_an_old_question_is_ignored() {
         let (mut st, mut m) = state();
         let t = Instant::now();
@@ -573,6 +700,23 @@ mod tests {
         st.results.pop();
         assert_eq!((st.does_it().as_deref(), st.does_it()), (Some("Done"), None), "and it is done once");
         assert!(matches!(st.brain, Brain::Answer { done: true, .. }));
+    }
+    #[test]
+    fn what_was_left_out_is_told_with_the_question_and_after_the_jobs() {
+        let (mut st, mut m) = state();
+        st.asks(&mut m, 1, "do both", false, Instant::now());
+        let a = Answer { deeds: vec![Deed::Restart], missed: vec!["a program that is not here".into()], ..Default::default() };
+        st.comes_back(&mut m, 1, Ok(a), Instant::now());
+        let left = st.left_out().unwrap();
+        assert_eq!(left, tr("Not done: {}").replace("{}", "a program that is not here"));
+        // Below the yes row, which stays what Enter does.
+        st.confirm = Some(Confirm { acts: vec![Act::Session(Session::Restart)], title: "Restart".into(), by: st.by, voice: None, aloud: false, prior: None, left: Some(left.clone()) });
+        let rows = crate::search::asked(&st, "do both").0;
+        assert!(rows.len() == 2 && matches!(rows[0].act, Act::Yes) && rows[1].title == left && matches!(rows[1].act, Act::None));
+        // And where the jobs run by themselves it is written out after them, whether it can be heard or not.
+        let open = crate::app::body(include_str!("../hear.rs"), "pub fn open_chosen(&mut self)");
+        let at = |t: &str| open.find(t).unwrap_or_else(|| panic!("{t}"));
+        assert!(at("let left = self.st.left_out();") < at("self.act(a,") && at("self.act(a,") < at("self.say(&left, \"\");"));
     }
     #[test]
     fn two_failures_and_it_rests() {

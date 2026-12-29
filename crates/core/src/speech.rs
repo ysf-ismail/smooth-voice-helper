@@ -1,4 +1,5 @@
-//! What is said out loud, in the words of a brief and polite butler. An order whose result can be seen or heard says nothing.
+//! What is said out loud, in the words of a sharp, warm friend who is good at this. An order whose result can be seen or heard
+//! says nothing.
 //!
 //! Only words: the sound is made in `platform::speak`. Our own sentences are not on the screen, so they do not go through
 //! `tr`: they are English, or Egyptian Arabic without a form that is only for a woman or only for a man.
@@ -31,7 +32,7 @@ pub fn may(s: &Quiet) -> bool {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Said {
-    /// Any number that goes up. It decides whether there is a "sir" in it, so that this does not come every time.
+    /// Any number that goes up. It decides which of the ways of saying it is taken.
     pub turn: u32,
     /// He spoke Arabic.
     pub arabic: bool,
@@ -67,6 +68,10 @@ pub enum What {
     Waits,
     /// A question that the helper could answer, and it has not gone: Enter sends it.
     Offer,
+    /// One short question before something is done: what it is, as its row says it. And first, what will not be done.
+    Confirm(String, Option<String>),
+    /// The same where only a hand can say yes, because nobody knows whose voice it is.
+    Press(String, Option<String>),
     /// A long job is done, with its answer.
     Finished(String),
     Failed(Fault),
@@ -79,6 +84,8 @@ pub enum Fact {
     Battery { percent: u8, charging: bool },
     /// Degrees in the unit of the settings. `temp`: as it is now, only for today.
     Weather { date: Date, temp: Option<i32>, low: i32, high: i32, sky: Sky },
+    /// The sun of that day: when it rises (`rise`) or sets, in minutes of the day.
+    Sun { date: Date, rise: bool, minute: i64 },
     /// Title and artist.
     Song(Option<(String, String)>),
     Volume { percent: u8, muted: bool },
@@ -129,11 +136,11 @@ const MUCH: usize = 6000;
 #[derive(Clone, Copy, PartialEq)]
 enum Air {
     Plain,
-    Sir,
-    Good,
+    Warm,
+    Again,
 }
 fn air(turn: u32) -> Air {
-    [Air::Plain, Air::Sir, Air::Plain, Air::Good, Air::Plain, Air::Sir, Air::Plain, Air::Plain][turn as usize % 8]
+    [Air::Plain, Air::Plain, Air::Warm, Air::Plain, Air::Again, Air::Plain, Air::Warm, Air::Again][turn as usize % 8]
 }
 /// What kind of sentence it is, for the manners around it.
 #[derive(Clone, Copy, PartialEq)]
@@ -149,52 +156,11 @@ enum Kind {
 pub fn aloud(s: &Said) -> Option<String> {
     let (text, kind) = body(s, &s.what)?;
     let text = match (kind, air(s.turn)) {
-        (Kind::Order, Air::Good) => format!("{} {text}", if s.arabic { "حاضر يا فندم." } else { "Very good, sir." }),
-        (Kind::Fault, Air::Good) if s.arabic => format!("للأسف، {text}"),
-        (Kind::Fault, Air::Good) => format!("I am afraid {}", if ["Claude", "Gemini", "Windows", "I "].iter().any(|n| text.starts_with(n)) { text } else { small(&text) }),
-        (Kind::Order | Kind::Fact | Kind::Fault, Air::Sir) => sir(text, s.arabic),
+        (Kind::Order, Air::Warm) => format!("{} {text}", if s.arabic { "تمام." } else { "Sure." }),
+        (Kind::Fault, Air::Warm) => format!("{} {text}", if s.arabic { "للأسف،" } else { "Sorry." }),
         _ => text,
     };
-    Some(once(&text)).filter(|t| !t.is_empty())
-}
-/// With a "sir" at its end, unless it is long or ends in the other language.
-fn sir(text: String, arabic: bool) -> String {
-    let last = text.split_whitespace().rfind(|w| w.chars().any(char::is_alphabetic)).is_some_and(|w| rtl(w) == arabic);
-    match text.strip_suffix('.').filter(|t| last && t.chars().count() <= 70) {
-        Some(t) => format!("{t}{}.", if arabic { " يا فندم" } else { ", sir" }),
-        None => text,
-    }
-}
-/// One "sir" is polite, two are too many, whoever wrote them.
-fn once(text: &str) -> String {
-    let core = |w: &str| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-    let w: Vec<&str> = text.split_whitespace().collect();
-    let (mut out, mut had, mut i) = (Vec::<String>::new(), false, 0);
-    while i < w.len() {
-        let n = if core(w[i]) == "sir" {
-            1
-        } else if w[i] == "يا" && w.get(i + 1).is_some_and(|x| core(x) == "فندم") {
-            2
-        } else {
-            0
-        };
-        if n > 0 && had {
-            // The mark behind it now stands behind the word before.
-            let mark = w[i + n - 1].trim_start_matches(char::is_alphanumeric);
-            if let Some(l) = out.last_mut() {
-                *l = l.trim_end_matches([',', '،']).to_string() + mark;
-            }
-        } else {
-            had |= n > 0;
-            out.extend(w[i..i + n.max(1)].iter().map(|w| w.to_string()));
-        }
-        i += n.max(1);
-    }
-    out.join(" ")
-}
-fn small(s: &str) -> String {
-    let mut c = s.chars();
-    c.next().map_or(String::new(), |f| f.to_lowercase().collect::<String>() + c.as_str())
+    Some(text).filter(|t| !t.is_empty())
 }
 fn capital(s: &str) -> String {
     let mut c = s.chars();
@@ -215,16 +181,16 @@ fn body(s: &Said, what: &What) -> Option<(String, Kind)> {
                 w => w.at(s.now).map(|at| moment(at, s.now, ar)),
             };
             let what = match (ar, wake) {
-                (false, false) => "I will remind you",
-                (false, true) => "I will wake you",
+                (false, false) => "I'll remind you",
+                (false, true) => "I'll wake you",
                 (true, false) => "هفكرك",
                 (true, true) => "هصحيك",
             };
             order(when.map_or(format!("{what}."), |w| format!("{what} {w}.")))
         }
-        What::Todo => order(either("It is on your list.", "اتضافت للقايمة.")),
-        What::Keep => order(either("I shall remember that.", "هفتكر ده.")),
-        What::Told => order(either("I have passed it on.", "الرسالة اتبعتت.")),
+        What::Todo => order(either("It's on your list.", "اتضافت للقايمة.")),
+        What::Keep => order(either("Got it, I'll remember.", "هفتكر ده.")),
+        What::Told => order(either("Sent it on.", "الرسالة اتبعتت.")),
         What::Several(v) => {
             let v: Vec<(String, Kind)> = v.iter().filter_map(|w| body(s, w)).take(3).collect();
             let kind = if v.len() == 1 { v[0].1 } else { Kind::Whole };
@@ -239,16 +205,30 @@ fn body(s: &Said, what: &What) -> Option<(String, Kind)> {
             if t.is_empty() {
                 return None;
             }
-            whole(begin(&t, usize::MAX, LONGEST).unwrap_or_else(|| either("The answer is on the screen.", "الرد على الشاشة.")))
+            whole(begin(&t, usize::MAX, LONGEST).unwrap_or_else(|| either("The answer's on the screen.", "الرد على الشاشة.")))
+        }
+        What::Confirm(t, left) | What::Press(t, left) => {
+            let by_hand = matches!(s.what, What::Press(..));
+            // Not `plain`: that leaves out and shortens, and nobody may say yes to what he has not heard.
+            let t = crate::brain::clean(t);
+            let t = t.trim_end_matches(['.', '?', '!']);
+            let ask = match (by_hand, ar) {
+                (false, false) => format!("{t}, yes or no?"),
+                (false, true) => format!("{t}، أيوه ولا لأ؟"),
+                (true, false) => format!("{t}? Press Enter if you want that."),
+                (true, true) => format!("{t}؟ دوس إنتر لو عايز كده."),
+            };
+            let before = left.as_deref().map(crate::brain::clean).map(|l| format!("{}. ", l.trim_end_matches(['.', '?', '!'])));
+            Some((before.unwrap_or_default() + &ask, Kind::Whole))
         }
         What::Unclear => Some((
             match (air(s.turn), ar) {
-                (Air::Plain, false) => "I did not get that.",
-                (Air::Sir, false) => "I did not quite catch that, sir.",
-                (Air::Good, false) => "I beg your pardon?",
+                (Air::Plain, false) => "I didn't get that.",
+                (Air::Warm, false) => "Sorry, say that again?",
+                (Air::Again, false) => "Say that once more?",
                 (Air::Plain, true) => "مفهمتش، ممكن تاني؟",
-                (Air::Sir, true) => "معلش يا فندم، ممكن تاني؟",
-                (Air::Good, true) => "مش واضحة، ممكن تاني؟",
+                (Air::Warm, true) => "معلش، ممكن تاني؟",
+                (Air::Again, true) => "مش واضحة، ممكن تاني؟",
             }
             .into(),
             Kind::Whole,
@@ -256,12 +236,12 @@ fn body(s: &Said, what: &What) -> Option<(String, Kind)> {
         What::Offer => Some((s.maker.named(&either("Press Enter and I will ask Claude.", "دوس إنتر وأنا أسأل كلود.")), Kind::Whole)),
         What::Waits => Some((
             match (air(s.turn), ar) {
-                (Air::Plain, false) => "It is on the screen.",
-                (Air::Sir, false) => "It is on the screen, sir.",
-                (Air::Good, false) => "It is on the screen, for your approval.",
+                (Air::Plain, false) => "It's on the screen.",
+                (Air::Warm, false) => "Have a look at the screen.",
+                (Air::Again, false) => "It's on the screen, your call.",
                 (Air::Plain, true) => "على الشاشة.",
-                (Air::Sir, true) => "على الشاشة يا فندم.",
-                (Air::Good, true) => "على الشاشة، في انتظار الموافقة.",
+                (Air::Warm, true) => "كله على الشاشة.",
+                (Air::Again, true) => "على الشاشة، القرار ليك.",
             }
             .into(),
             Kind::Whole,
@@ -269,14 +249,13 @@ fn body(s: &Said, what: &What) -> Option<(String, Kind)> {
         What::Finished(t) => {
             let done = match (air(s.turn), ar) {
                 (Air::Plain, false) => "Done.",
-                (Air::Sir, false) => "That is done, sir.",
-                (Air::Good, false) => "All done.",
-                (Air::Plain | Air::Good, true) => "خلصت.",
-                (Air::Sir, true) => "خلصت يا فندم.",
+                (Air::Warm, false) => "Got it done.",
+                (Air::Again, false) => "All done.",
+                (_, true) => "خلصت.",
             };
             let t = plain(t);
             // Half a sentence can say the opposite of the whole one.
-            let more = begin(&t, 2, LONGEST - done.chars().count() - 1).or_else(|| (!t.is_empty()).then(|| either("The answer is on the screen.", "الرد على الشاشة.")));
+            let more = begin(&t, 2, LONGEST - done.chars().count() - 1).or_else(|| (!t.is_empty()).then(|| either("The answer's on the screen.", "الرد على الشاشة.")));
             Some((more.map_or(done.into(), |m| format!("{done} {m}")), Kind::Whole))
         }
         What::Failed(f) => fault(*f, ar).map(|t| (s.maker.named(t), Kind::Fault)),
@@ -285,21 +264,21 @@ fn body(s: &Said, what: &What) -> Option<(String, Kind)> {
 fn fault(f: Fault, ar: bool) -> Option<&'static str> {
     let (en, a) = match f {
         Fault::Stopped => return None,
-        Fault::Missing => ("Claude is not on this computer.", "كلود مش موجود على الجهاز ده."),
+        Fault::Missing => ("Claude isn't on this computer.", "كلود مش موجود على الجهاز ده."),
         Fault::SignedOut => ("Claude is signed out.", "كلود محتاج تسجيل دخول."),
-        Fault::Offline => ("There is no internet.", "مفيش نت."),
-        Fault::Limit => ("The limit of your Claude account is reached.", "حد الاستخدام في حساب كلود خلص."),
-        Fault::Slow => ("Claude did not answer in time.", "كلود اتأخر في الرد."),
-        Fault::Nonsense => ("That answer made no sense, so nothing was done.", "الرد مكانش مفهوم، فمفيش حاجة اتعملت."),
-        Fault::Memory => ("There is too little free memory for that just now.", "الذاكرة مش كفاية دلوقتي."),
-        Fault::Nobody => ("I could not tell which chat that is, so nothing was sent.", "مش واضح أنهي شات، فمفيش حاجة اتبعتت."),
-        Fault::Changed => ("It was sent, but not quite in your words.", "اتبعتت، بس مش بنفس الكلام بالظبط."),
-        Fault::Elsewhere => ("It was sent, but to a chat with another name.", "اتبعتت، بس لشات اسمه مختلف."),
+        Fault::Offline => ("There's no internet.", "مفيش نت."),
+        Fault::Limit => ("Your Claude account hit its limit.", "حد الاستخدام في حساب كلود خلص."),
+        Fault::Slow => ("Claude took too long.", "كلود اتأخر في الرد."),
+        Fault::Nonsense => ("That answer made no sense, so I did nothing.", "الرد مكانش مفهوم، فمفيش حاجة اتعملت."),
+        Fault::Memory => ("There isn't enough free memory for that right now.", "الذاكرة مش كفاية دلوقتي."),
+        Fault::Nobody => ("I couldn't tell which chat you meant, so nothing was sent.", "مش واضح أنهي شات، فمفيش حاجة اتبعتت."),
+        Fault::Changed => ("It went, but not quite in your words.", "اتبعتت، بس مش بنفس الكلام بالظبط."),
+        Fault::Elsewhere => ("It went, but to a chat with another name.", "اتبعتت، بس لشات اسمه مختلف."),
         Fault::Called => ("That chat has another name, so nothing was sent.", "الشات ده اسمه مختلف، فمفيش حاجة اتبعتت."),
-        Fault::NotFound => ("I could not find that.", "مفيش حاجة بالاسم ده."),
-        Fault::Refused => ("That one is for your own hand.", "دي بتتعمل باليد بس."),
-        Fault::Windows => ("Windows did not do it.", "ويندوز معملهاش."),
-        Fault::Other => ("That did not work.", "منفعتش."),
+        Fault::NotFound => ("I couldn't find that.", "مفيش حاجة بالاسم ده."),
+        Fault::Refused => ("That one's on you.", "دي بتتعمل باليد بس."),
+        Fault::Windows => ("Windows didn't do it.", "ويندوز معملهاش."),
+        Fault::Other => ("That didn't work.", "منفعتش."),
     };
     Some(if ar { a } else { en })
 }
@@ -359,6 +338,16 @@ fn fact(f: &Fact, now: i64, ar: bool) -> String {
             // Whatever the weather service sends: nobody has seen more degrees than this.
             let sane = |t: i32| t.clamp(-150, 150);
             weather(*date, temp.map(sane), sane(*low.min(high)), sane(*high.max(low)), *sky, today, ar)
+        }
+        Fact::Sun { date, rise, minute } => {
+            let t = clock(*minute, ar);
+            let later = *date != today;
+            match (ar, *rise) {
+                (false, true) => format!("{} is at {t}.", if later { "Tomorrow, sunrise" } else { "Sunrise" }),
+                (false, false) => format!("{} is at {t}.", if later { "Tomorrow, sunset" } else { "Sunset" }),
+                (true, true) => format!("{}الشروق الساعة {t}.", if later { "بكرة " } else { "" }),
+                (true, false) => format!("{}الغروب الساعة {t}.", if later { "بكرة " } else { "" }),
+            }
         }
         Fact::Song(None) => (if ar { "مفيش حاجة شغالة." } else { "Nothing is playing." }).into(),
         Fact::Song(Some((title, artist))) => {
@@ -1416,7 +1405,7 @@ mod tests {
     fn now() -> i64 {
         Date::new(2026, 12, 26).at(16 * 60 + 20)
     }
-    /// `turn` 0 has no "sir" in it, 1 has one, 3 is "Very good, sir."
+    /// `turn` 0 is plain, 2 is warm.
     fn say(turn: u32, arabic: bool, what: What) -> Option<String> {
         aloud(&Said { turn, arabic, now: now(), maker: Maker::Claude, what })
     }
@@ -1487,9 +1476,9 @@ mod tests {
     }
     #[test]
     fn reminders() {
-        assert_eq!(en(What::Remind(When::In(600), false)), "I will remind you in ten minutes.");
+        assert_eq!(en(What::Remind(When::In(600), false)), "I'll remind you in ten minutes.");
         assert_eq!(ar(What::Remind(When::In(600), false)), "هفكرك كمان عشر دقايق.");
-        assert_eq!(en(What::Remind(When::In(25_200), true)), "I will wake you in seven hours.");
+        assert_eq!(en(What::Remind(When::In(25_200), true)), "I'll wake you in seven hours.");
         assert_eq!(ar(What::Remind(When::In(25_200), true)), "هصحيك كمان سبع ساعات.");
     }
     #[test]
@@ -1511,55 +1500,45 @@ mod tests {
     }
     #[test]
     fn what_nobody_can_see() {
-        assert_eq!((en(What::Todo), ar(What::Todo)), ("It is on your list.".into(), "اتضافت للقايمة.".into()));
-        assert_eq!((en(What::Keep), ar(What::Keep)), ("I shall remember that.".into(), "هفتكر ده.".into()));
-        assert_eq!((en(What::Told), ar(What::Told)), ("I have passed it on.".into(), "الرسالة اتبعتت.".into()));
-        assert_eq!(en(What::Several(vec![What::Shown, What::Timer(60), What::Todo])), "One minute. It is on your list.");
-        assert_eq!(say(3, true, What::Several(vec![What::Timer(120), What::Keep])).unwrap(), "حاضر يا فندم. دقيقتين. هفتكر ده.");
+        assert_eq!((en(What::Todo), ar(What::Todo)), ("It's on your list.".into(), "اتضافت للقايمة.".into()));
+        assert_eq!((en(What::Keep), ar(What::Keep)), ("Got it, I'll remember.".into(), "هفتكر ده.".into()));
+        assert_eq!((en(What::Told), ar(What::Told)), ("Sent it on.".into(), "الرسالة اتبعتت.".into()));
+        assert_eq!(en(What::Several(vec![What::Shown, What::Timer(60), What::Todo])), "One minute. It's on your list.");
+        assert_eq!(say(2, true, What::Several(vec![What::Timer(120), What::Keep])).unwrap(), "تمام. دقيقتين. هفتكر ده.");
     }
     #[test]
-    fn the_butler() {
+    fn a_friend_and_no_butler() {
         let t = || What::Timer(600);
-        assert_eq!(say(1, false, t()).unwrap(), "Ten minutes, sir.");
-        assert_eq!(say(3, false, t()).unwrap(), "Very good, sir. Ten minutes.");
-        assert_eq!(say(1, true, t()).unwrap(), "عشر دقايق يا فندم.");
-        assert_eq!(say(3, true, t()).unwrap(), "حاضر يا فندم. عشر دقايق.");
-        assert_eq!(say(3, false, What::Failed(Fault::Offline)).unwrap(), "I am afraid there is no internet.");
-        assert_eq!(say(3, false, What::Failed(Fault::Slow)).unwrap(), "I am afraid Claude did not answer in time.");
-        assert_eq!(say(3, false, What::Failed(Fault::Nobody)).unwrap(), "I am afraid I could not tell which chat that is, so nothing was sent.");
-        assert_eq!(say(3, true, What::Failed(Fault::Offline)).unwrap(), "للأسف، مفيش نت.");
-        assert_eq!(say(5, true, What::Failed(Fault::Windows)).unwrap(), "ويندوز معملهاش يا فندم.");
-        // The same number always says the same, and most of the time there is no "sir".
-        let with = (0..80).filter(|n| say(*n, false, t()).unwrap().contains("sir")).count();
-        assert_eq!(with, 30);
-        assert_eq!((0..80).filter(|n| say(*n, false, t()).unwrap().contains("Very good")).count(), 10);
-        assert_eq!(say(1009, false, t()), say(1, false, t()));
+        assert_eq!(say(2, false, t()).unwrap(), "Sure. Ten minutes.");
+        assert_eq!(say(2, true, t()).unwrap(), "تمام. عشر دقايق.");
+        assert_eq!(say(2, false, What::Failed(Fault::Offline)).unwrap(), "Sorry. There's no internet.");
+        assert_eq!(say(2, true, What::Failed(Fault::Offline)).unwrap(), "للأسف، مفيش نت.");
+        assert_eq!(say(0, false, What::Confirm("Shut down".into(), None)).unwrap(), "Shut down, yes or no?");
+        assert_eq!(say(0, true, What::Confirm("Shut down".into(), None)).unwrap(), "Shut down، أيوه ولا لأ؟");
+        assert_eq!(say(0, false, What::Confirm("Shut down".into(), Some("Not done: one program.".into()))).unwrap(), "Not done: one program. Shut down, yes or no?");
+        // Where no voice was learned nobody is asked for a spoken yes: it would not be heard.
+        assert_eq!(say(0, false, What::Press("Shut down".into(), None)).unwrap(), "Shut down? Press Enter if you want that.");
+        assert_eq!(say(0, true, What::Press("Shut down".into(), None)).unwrap(), "Shut down؟ دوس إنتر لو عايز كده.");
+        assert_eq!(say(1008, false, t()), say(0, false, t()));
+        for turn in 0..8 {
+            for (_, w) in every() {
+                for arabic in [false, true] {
+                    let t = say(turn, arabic, w.clone()).unwrap_or_default();
+                    let words = t.to_lowercase();
+                    assert!(!words.split(|c: char| !c.is_alphanumeric()).any(|w| w == "sir") && !t.contains("فندم") && !words.contains("proceeded"), "{t}");
+                }
+            }
+        }
     }
     #[test]
     fn it_says_who_helps() {
         let say = |turn, arabic, what| aloud(&Said { turn, arabic, now: now(), maker: Maker::Gemini, what }).unwrap();
-        assert_eq!(say(3, false, What::Failed(Fault::Slow)), "I am afraid Gemini did not answer in time.");
+        assert_eq!(say(2, false, What::Failed(Fault::Slow)), "Sorry. Gemini took too long.");
         assert_eq!(say(0, true, What::Failed(Fault::SignedOut)), "جيميناي محتاج تسجيل دخول.");
         assert_eq!(say(0, false, What::Offer), "Press Enter and I will ask Gemini.");
         assert_eq!(say(3, true, What::Offer), "دوس إنتر وأنا أسأل جيميناي.");
         // What he was told stays as it is.
         assert_eq!(say(0, false, What::Reply("Claude is a name.".into())), "Claude is a name.");
-    }
-    #[test]
-    fn never_two_sirs() {
-        let job = |t: &str| What::Finished(t.into());
-        assert_eq!(say(1, false, job("The report is ready, sir. It has two pages.")).unwrap(), "That is done, sir. The report is ready. It has two pages.");
-        assert_eq!(en(What::Reply("Yes, sir. I am sure, sir.".into())), "Yes, sir. I am sure.");
-        assert_eq!(ar(What::Reply("أيوه يا فندم، جاهز يا فندم.".into())), "أيوه يا فندم، جاهز.");
-        assert_eq!(en(What::Reply("The desire of Siri is no sir.".into())), "The desire of Siri is no sir.");
-        for turn in 0..8 {
-            for (_, w) in every() {
-                for arabic in [false, true] {
-                    let t = say(turn, arabic, w.clone()).unwrap_or_default();
-                    assert!(t.matches("sir").count() + t.matches("فندم").count() <= 1, "{t}");
-                }
-            }
-        }
     }
     #[test]
     fn the_time() {
@@ -1668,7 +1647,7 @@ mod tests {
         assert_eq!(ar(job("")), "خلصت.");
         // The end of a sentence, or none of it.
         let long = format!("{}.", "word ".repeat(80).trim());
-        assert_eq!(en(job(&long)), "Done. The answer is on the screen.");
+        assert_eq!(en(job(&long)), "Done. The answer's on the screen.");
         assert_eq!(ar(job(&format!("{}.", "كلمة ".repeat(80).trim()))), "خلصت. الرد على الشاشة.");
         assert_eq!(en(job(&format!("It is ready. {long}"))), "Done. It is ready.");
         for n in 1..60 {
@@ -1682,10 +1661,10 @@ mod tests {
     }
     #[test]
     fn what_did_not_work() {
-        assert_eq!((en(What::Unclear), ar(What::Unclear)), ("I did not get that.".into(), "مفهمتش، ممكن تاني؟".into()));
-        assert_eq!((en(What::Waits), ar(What::Waits)), ("It is on the screen.".into(), "على الشاشة.".into()));
-        assert_eq!((en(What::Failed(Fault::NotFound)), ar(What::Failed(Fault::NotFound))), ("I could not find that.".into(), "مفيش حاجة بالاسم ده.".into()));
-        assert_eq!(say(3, false, What::Failed(Fault::Called)).unwrap(), "I am afraid that chat has another name, so nothing was sent.");
+        assert_eq!((en(What::Unclear), ar(What::Unclear)), ("I didn't get that.".into(), "مفهمتش، ممكن تاني؟".into()));
+        assert_eq!((en(What::Waits), ar(What::Waits)), ("It's on the screen.".into(), "على الشاشة.".into()));
+        assert_eq!((en(What::Failed(Fault::NotFound)), ar(What::Failed(Fault::NotFound))), ("I couldn't find that.".into(), "مفيش حاجة بالاسم ده.".into()));
+        assert_eq!(say(2, false, What::Failed(Fault::Called)).unwrap(), "Sorry. That chat has another name, so nothing was sent.");
         for f in [Fault::Missing, Fault::SignedOut, Fault::Offline, Fault::Limit, Fault::Slow, Fault::Nonsense, Fault::Memory, Fault::Nobody, Fault::Changed, Fault::Elsewhere, Fault::Called, Fault::NotFound, Fault::Refused, Fault::Windows, Fault::Other] {
             for (arabic, turn) in [(false, 0), (true, 0), (false, 3), (true, 3)] {
                 let t = say(turn, arabic, What::Failed(f)).unwrap();

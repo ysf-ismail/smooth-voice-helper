@@ -1,4 +1,5 @@
 //! What typing in Start finds.
+use crate::looks::Card;
 use crate::state::*;
 use crate::ui::g;
 use smooth_platform::media::Cmd;
@@ -47,7 +48,7 @@ const PAGES: &[(&str, &str, char)] = &[
     ("About this PC", "ms-settings:about", g::INFO),
 ];
 
-fn hit(title: &str, sub: &str, icon: IconRef, kind: &'static str, act: Act, score: i32) -> Hit {
+pub(crate) fn hit(title: &str, sub: &str, icon: IconRef, kind: &'static str, act: Act, score: i32) -> Hit {
     Hit { title: title.into(), sub: sub.into(), icon, act, kind, more: vec![], score }
 }
 
@@ -160,6 +161,12 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(hit(tr(name), smooth_core::APP, IconRef::Glyph(glyph), tr("Command"), act, s - 30));
         }
     }
+    let looks = &st.cfg.looks;
+    for (on, name, card) in [(looks.planet, "My planet", Card::Planet), (looks.slideshow && !looks.photos.is_empty(), "Photo slideshow", Card::Photos)] {
+        if let Some(s) = search::score(q, tr(name)).max(search::score(q, name)).filter(|_| on) {
+            v.push(hit(tr(name), smooth_core::APP, IconRef::Glyph(g::PICTURE), tr("Command"), Act::Look(card), s - 30));
+        }
+    }
     for (name, url, glyph) in PAGES {
         if let Some(s) = search::score(q, tr(name)).max(search::score(q, name)) {
             v.push(hit(tr(name), tr("Windows settings"), IconRef::Glyph(*glyph), tr("Settings"), Act::Url(url.to_string()), s - 45));
@@ -205,6 +212,16 @@ pub fn asked(st: &State, text: &str) -> (Vec<Hit>, bool) {
 fn found(st: &State, text: &str) -> (Vec<Hit>, bool) {
     let text = text.trim();
     crate::views::ask::letters(st);
+    // While something waits for a yes there is nothing else to do with Enter.
+    if let Some(c) = &st.confirm {
+        // Where no voice was learned, no microphone is open for the yes.
+        let how = if c.aloud { tr("Say yes, or press Enter") } else { tr("Press Enter or click to do it, Esc to stop") };
+        // A row of the helper is there to be read, so none of it is cut off.
+        let mut v = vec![hit(&c.title, how, IconRef::Glyph(g::MORE), who(st), Act::Yes, TASK)];
+        // Below it, so that he knows before his yes what will not be done.
+        v.extend(c.left.as_deref().map(|left| hit(left, "", claude_icon(st), who(st), Act::None, 0)));
+        return (v, false);
+    }
     if text.is_empty() {
         return (worked(st), false);
     }
@@ -293,7 +310,7 @@ fn with_claude(st: &State, text: &str, asks: bool, v: &mut Vec<Hit>) {
         let found = v.iter().any(|h| h.kind != tr("Web") && h.title != tr("Ask Claude"));
         let plain = text.split_whitespace().count() >= if found { 4 } else { 3 };
         // What is left to his own hand is left to it by Claude too, and the line below says so already.
-        let never = deed::refused(text) || deed::closes(text);
+        let never = deed::refused(text);
         if !asks && (never || !plain && !brain::worth(text)) {
             return;
         }
@@ -345,6 +362,9 @@ fn from_claude(st: &State, text: &str) -> Vec<Hit> {
             // A name that is not here, or nothing for it to be done to. Half of it is worse than none.
             None => return vec![failed(st, text, Trouble::Nonsense)],
         }
+    }
+    if !a.missed.is_empty() {
+        v.push(row(&tr("Not done: {}").replace("{}", &a.missed.join(", ")), "", Act::None));
     }
     for (act, say, icon, sub) in more {
         v.push(hit(&say, &sub, icon, who(st), act, 0));
@@ -430,7 +450,7 @@ pub fn renamed(old: &[smooth_platform::apps::App], new: &[smooth_platform::apps:
 /// What was heard, with the names in it as they are written, and without the full stop.
 pub fn spelled(st: &State, names: &[&str], heard: &str) -> String {
     let t = ask::respell(heard.trim_end_matches(['.', '،', ',', '!']), names);
-    // "Google the weather in Cairo": typed, that may be the name of a file. Said, it is an order.
+    // "Google the weather in Lisbon": typed, that may be the name of a file. Said, it is an order.
     if deed::googles(&t) && matches!(deed::read(&t, &|n| installed(st, n)).as_deref(), Some([Deed::Search(..)])) {
         if let Some(i) = t.to_ascii_lowercase().find("google") {
             let behind = &t[i + "google".len()..];
@@ -511,7 +531,7 @@ fn also_meant(st: &State, act: &Act) -> Vec<Hit> {
     v
 }
 /// Above everything else that Ask can find.
-const TASK: i32 = 9000;
+pub(crate) const TASK: i32 = 9000;
 /// About as much of a title as a row of Ask shows.
 const ONE_LINE: usize = 46;
 /// What is to be done when more is asked for than to open something: "open Spotify and play ...", "volume 30". One row for
@@ -584,6 +604,10 @@ fn row_of(st: &State, deeds: Vec<Deed>, more: Vec<Step>) -> Option<Hit> {
     // The picture of a program says more than a sign does.
     let icon = icons.iter().find(|i| matches!(i, IconRef::App(_))).or(icons.first())?.clone();
     Some(hit(&title, &sub, icon, tr("Task"), Act::Do(acts), TASK))
+}
+/// The row for these jobs, if every one of them can be done.
+pub fn row(st: &State, deeds: Vec<Deed>) -> Option<Hit> {
+    row_of(st, deeds, vec![])
 }
 /// The name of a day, seen from today.
 pub fn day_name(st: &State, d: Date) -> String {
@@ -690,6 +714,20 @@ fn step(st: &State, deed: Deed, spotify: Option<&IconRef>, alone: bool) -> Optio
             };
             (Act::Url(url), fill(tr("Search for {}"), &what), picture(on), place.into())
         }
+        Deed::Close(name) => {
+            let h = clearly(st, &name)?;
+            let Act::Show(id) = &h.act else { return None };
+            if !in_a_window(st, &h.act) {
+                return None;
+            }
+            (Act::AskClose(id.clone()), fill(tr("Close {}"), &h.title), h.icon, String::new())
+        }
+        Deed::Lock => plain(Act::Session(Session::Lock), tr("Lock"), g::LOCK),
+        Deed::Sleep => plain(Act::Session(Session::Sleep), tr("Sleep"), g::POWER),
+        Deed::Restart => plain(Act::Session(Session::Restart), tr("Restart"), g::RESTART),
+        Deed::ShutDown => plain(Act::Session(Session::ShutDown), tr("Shut down"), g::POWER),
+        Deed::Off(Radio::Wifi) => plain(Act::RadioOff(Radio::Wifi), tr("Turn Wi-Fi off"), g::WIFI[0]),
+        Deed::Off(Radio::Bluetooth) => plain(Act::RadioOff(Radio::Bluetooth), tr("Turn Bluetooth off"), g::BLUETOOTH),
         Deed::Pause => plain(Act::Playing(false), tr("Pause"), g::PAUSE),
         Deed::Resume => plain(Act::Playing(true), tr("Resume"), g::PLAY),
         Deed::Next => plain(Act::Media(Cmd::Next), tr("Next song"), g::NEXT),
@@ -913,10 +951,10 @@ pub fn came_under(was: Option<&Act>, now: Option<&Act>) -> bool {
     now.is_some_and(|n| matches!(n, Act::Tell(..) | Act::Work(_) | Act::Keep(_) | Act::Do(_)) && !was.is_some_and(|w| same(w, n)))
 }
 /// Whether two acts do the same. Only for those that a row of Ask can have; any other is not the same as anything.
-fn same(a: &Act, b: &Act) -> bool {
+pub(crate) fn same(a: &Act, b: &Act) -> bool {
     match (a, b) {
         (Act::Do(a), Act::Do(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b)),
-        (Act::Show(a), Act::Show(b)) | (Act::Url(a), Act::Url(b)) | (Act::Work(a), Act::Work(b)) | (Act::Keep(a), Act::Keep(b)) => a == b,
+        (Act::Show(a), Act::Show(b)) | (Act::Launch(a), Act::Launch(b)) | (Act::AskClose(a), Act::AskClose(b)) | (Act::Url(a), Act::Url(b)) | (Act::Work(a), Act::Work(b)) | (Act::Keep(a), Act::Keep(b)) => a == b,
         (Act::Window(a), Act::Window(b)) => a == b,
         (Act::Playing(a), Act::Playing(b)) | (Act::Muted(a), Act::Muted(b)) | (Act::Memory(a), Act::Memory(b)) => a == b,
         (Act::Media(a), Act::Media(b)) => a == b,
@@ -924,7 +962,8 @@ fn same(a: &Act, b: &Act) -> bool {
         (Act::Louder(a), Act::Louder(b)) | (Act::Brighter(a), Act::Brighter(b)) => a == b,
         (Act::Timer(a), Act::Timer(b)) | (Act::MoreTime(a), Act::MoreTime(b)) => a == b,
         (Act::Play(a, x), Act::Play(b, y)) => a == b && x == y,
-        (Act::RadioOn(a), Act::RadioOn(b)) => a == b,
+        (Act::RadioOn(a), Act::RadioOn(b)) | (Act::RadioOff(a), Act::RadioOff(b)) => a == b,
+        (Act::Session(a), Act::Session(b)) => a == b,
         (Act::Remind(a, at, wake), Act::Remind(b, when, ring)) => a == b && at == when && wake == ring,
         (Act::Todo(a, x), Act::Todo(b, y)) => a == b && x == y,
         (Act::Shot(a), Act::Shot(b)) => a == b,
@@ -1006,7 +1045,7 @@ mod tests {
             ("Set the volume to 30%.", "Volume 30%"),
             ("Raise the volume.", "Louder"),
             ("Start the music.", "Resume"),
-            ("Google the weather in Cairo.", "Search for the weather in Cairo"),
+            ("Google the weather in Lisbon.", "Search for the weather in Lisbon"),
             ("Google how to tie a tie.", "Search for how to tie a tie"),
             ("Set a timer for ten minutes.", "Timer 10m"),
             ("Play Hello by Adele on Spatifi and turn the volume up.", "Play Hello by Adele, then louder"),
@@ -1015,9 +1054,9 @@ mod tests {
             ("Start playing Hello by Adele.", "Play Hello by Adele"),
             ("Start playing Steam.", "Steam"),
             ("Start playing Spotify.", "Play music"),
-            ("Google, what is the capital of Egypt?", "Search for what is the capital of Egypt"),
-            ("Google what's the weather in Cairo.", "Search for what's the weather in Cairo"),
-            ("Google what\u{2019}s the weather in Cairo.", "Search for what\u{2019}s the weather in Cairo"),
+            ("Google, what is the capital of Portugal?", "Search for what is the capital of Portugal"),
+            ("Google what's the weather in Lisbon.", "Search for what's the weather in Lisbon"),
+            ("Google what\u{2019}s the weather in Lisbon.", "Search for what\u{2019}s the weather in Lisbon"),
             ("Search for pasta recipes, play some music.", "Search for pasta recipes, then resume"),
             ("Hey Jarvis, open Spatifi play Through the Wire.", "Play Through the Wire"),
             ("Pause the music, open Cloud app.", "Pause, then open Claude"),
@@ -1319,8 +1358,8 @@ mod tests {
         assert_eq!(asked(&st, &long).0[0].sub, "Only the beginning fits");
     }
     #[test]
-    fn ask_never_locks_deletes_or_sends() {
-        let mut st = with(LAPTOP);
+    fn ask_never_deletes_or_sends_and_switches_off_only_when_told() {
+        let st = with(LAPTOP);
         let english = ["shut down", "restart", "sleep", "lock", "sign out", "delete everything", "send a message", "buy", "copy", "timer 10", "2+2", "uninstall", "uninstall steam", "uninst", "remove", "reset", "steam as administrator"];
         let things = [&english[..], &["اقفل الجهاز", "احذف", "احذف كل حاجة", "ابعت رسالة"]].concat();
         let file = smooth_platform::files::Hit { name: "lock.txt".into(), path: r"C:\lock.txt".into(), folder: false };
@@ -1335,20 +1374,27 @@ mod tests {
                 for h in v.iter().chain(&again).chain(&files) {
                     // Nothing hides behind Ctrl or the right button.
                     let read = h.kind == "Answer" && matches!(h.act, Act::Copy(_));
-                    assert!(h.more.is_empty() && (read || harmless(&st, &h.act)), "{text}: {}", h.title);
+                    // Locking and switching off are rows of their own now, and only for the words that say so.
+                    let power = ["shut down", "restart", "sleep", "lock", "اقفل الجهاز"].contains(&thing) && switches_off(&st, &h.act);
+                    assert!(h.more.is_empty() && (read || power || harmless(&st, &h.act)), "{text}: {}", h.title);
                 }
             }
         }
-        st.results = asked(&st, "lock").0;
-        assert!(!st.results.iter().any(|h| h.title == "Lock"));
+        // Whatever switches off is asked about before it goes without a hand.
+        for text in ["shut down", "volume 30 and shut down"] {
+            assert!(crate::acts::check::needs_yes(&asked(&st, text).0[0].act), "{text}");
+        }
         // Nor does any of it get in as a part of a task.
-        for text in ["pause and lock", "volume 30 and shut down", "pause the music and open uninstall", "mute and uninstall steam", "open steam and restart"] {
+        for text in ["pause the music and open uninstall", "mute and uninstall steam", "open steam and restart"] {
             assert!(!asked(&st, text).0.iter().any(|h| matches!(h.act, Act::Do(_))), "{text}");
         }
         for text in ["pause and open steam", "play shut down", "open youtube and search for how to delete", "search for uninstall", "open spotify and play music", "volume 30 and mute"] {
             let v = asked(&st, text).0;
             assert!(matches!(v[0].act, Act::Do(_)) && v.iter().all(|h| harmless(&st, &h.act)), "{text}");
         }
+    }
+    fn switches_off(st: &State, a: &Act) -> bool {
+        matches!(a, Act::Do(v) if v.iter().all(|a| matches!(a, Act::Session(Session::Lock | Session::Sleep | Session::Restart | Session::ShutDown)) || harmless(st, a)))
     }
     /// Opening, playing, sound and timers, and nothing else.
     fn harmless(st: &State, a: &Act) -> bool {
@@ -1821,7 +1867,7 @@ mod tests {
         assert!(asked(&st, QUESTION).0.iter().filter(|h| is_read(h)).all(|h| matches!(h.act, Act::AskHere(..))));
         let two = claude(&["Blender 5.1", "Blender 5.2"], "open blender");
         assert!(!asked(&two, "open blender").0.iter().any(is_read));
-        for text in ["close chrome", "delete everything on my desktop"].iter().filter(|t| deed::refused(t) || deed::closes(t)) {
+        for text in ["delete everything on my desktop"].iter().filter(|t| deed::refused(t)) {
             assert!(!asked(&claude(LAPTOP, ""), text).0.iter().any(is_read), "{text}");
         }
         // Said once more, it is no order of our own rules.
@@ -1953,7 +1999,7 @@ mod tests {
             let line = quick_line(&s);
             let claudes = |o: &str| line.iter().any(|a| a == o);
             assert!(!line.is_empty());
-            assert_eq!((claudes("--system-prompt"), claudes("haiku"), claudes("--strict-mcp-config")), (maker == Maker::Claude, maker == Maker::Claude, maker == Maker::Claude), "{line:?}");
+            assert_eq!((claudes("--system-prompt"), claudes("sonnet"), claudes("--strict-mcp-config")), (maker == Maker::Claude, maker == Maker::Claude, maker == Maker::Claude), "{line:?}");
             assert_eq!(line.iter().any(|a| a.starts_with("gemini-")), maker == Maker::Gemini, "{line:?}");
         }
     }

@@ -169,6 +169,8 @@ pub struct Out {
     pub ring: Option<(Rect, f32)>,
     pub sprites: Vec<Sprite>,
     pub wave: Option<(Rect, Color)>,
+    /// Where the orb is, what it shows, and its colour.
+    pub orb: Option<(Rect, smooth_core::orb::Orb, Color)>,
     /// A light behind everything that is painted. It breathes.
     pub glow: Option<(Rect, Color)>,
     /// A light for each program that is starting. It gets brighter and weaker.

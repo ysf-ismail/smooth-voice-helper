@@ -17,6 +17,9 @@ const ROW: f32 = 50.0;
 const LINE: f32 = 48.0;
 const HELP: f32 = 18.0;
 const GAP: f32 = 12.0;
+/// The room for the large orb, and its picture, which has a soft edge around what is seen.
+const ORB_ROOM: f32 = 138.0;
+const ORB: f32 = 184.0;
 /// From the edge of a row to its words, and the width that is left for them.
 const SIGN: f32 = 53.0;
 const WORDS: f32 = W - 2.0 * PAD - 18.0 - SIGN;
@@ -120,6 +123,22 @@ fn lay(h: &Hit) -> Option<Lay> {
         Some(Lay { size, weight, title, sub, places: ((title + sub + 11.0) / ROW).ceil() as usize, wide: true })
     })
 }
+/// Whether all of it can be read in a row: nothing is cut off. What he is to say yes to must pass this.
+pub fn shows_whole(text: &str) -> bool {
+    if text.chars().count() > 2000 {
+        return false;
+    }
+    FONTS.with_borrow_mut(|(name, fonts)| {
+        if fonts.is_none() {
+            *fonts = Gfx::fonts().ok();
+            if let Some(f) = fonts {
+                f.set_family(name);
+            }
+        }
+        // Without fonts nothing is painted, so nothing can be read.
+        fonts.as_ref().is_some_and(|f| f.measure(&breakable(text), 13.5, 600, Some(WORDS)).1 <= LINES * f.measure("A", 13.5, 600, None).1 + 1.0)
+    })
+}
 /// How many places a row takes. More than one only if it is there to be read.
 pub fn places(h: &Hit) -> usize {
     lay(h).map_or(1, |l| l.places)
@@ -133,17 +152,24 @@ fn list(st: &State) -> f32 {
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     letters(st);
     let list = if tall(st) { list(st) + GAP } else { 0.0 };
-    (W.min(ctx.w - 24.0), PAD + list + LINE + 6.0 + HELP + PAD)
+    let orb = if crate::layout::high(st) { ORB_ROOM } else { 0.0 };
+    (W.min(ctx.w - 24.0), PAD + orb + list + LINE + 6.0 + HELP + PAD)
 }
 
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(PAD, PAD);
+    if crate::layout::high(st) {
+        let room = a.cut_top(ORB_ROOM);
+        ui.out.orb = Some((room.center(ORB, ORB), crate::orb::state(st), st.pal.accent));
+    }
     if tall(st) {
         let h = list(st);
-        let list = if st.cfg.bar.edge == Edge::Bottom { a.cut_top(h) } else { a.cut_bottom(h) };
+        // The line stays next to what it was opened from.
+        let up = st.cfg.bar.edge == Edge::Bottom && !crate::layout::pill_on_top(st, ui.ctx.monitor);
+        let list = if up { a.cut_top(h) } else { a.cut_bottom(h) };
         rows(ui, list);
-        if st.cfg.bar.edge == Edge::Bottom {
+        if up {
             a.cut_top(GAP);
         }
     }
@@ -198,7 +224,6 @@ fn help(st: &State) -> Cow<'static, str> {
             // "Restart the song" is an order like any other.
             Some(Act::Do(_)) => "",
             _ if deed::refused(draft) => return tr("I do not do that. It is for your own hand").into(),
-            _ if deed::closes(draft) => return tr("Close it by hand").into(),
             _ => "",
         },
     };
@@ -378,10 +403,10 @@ mod tests {
         st.drafts.insert(Field::Search, TextBox::new("restart the song"));
         assert!(help(&st).starts_with("Enter does what is framed"));
         st.selected = 0;
-        for (draft, says) in [("delete all of it", "I do not do that. It is for your own hand"), ("close chrome", "Close it by hand")] {
+        for (draft, says) in [("delete all of it", "I do not do that. It is for your own hand")] {
             st.drafts.insert(Field::Search, TextBox::new(draft));
             st.ear = Ear::Off;
-            if deed::refused(draft) || deed::closes(draft) {
+            if deed::refused(draft) {
                 assert_eq!(help(&st), says);
             }
         }

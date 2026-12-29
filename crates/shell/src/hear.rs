@@ -24,8 +24,20 @@ const SECOND_THOUGHT: u64 = 400;
 /// Where the answer of Claude takes the place of "Thinking" it is the same: nobody has read it yet.
 const HIS_OWN: Duration = Duration::from_millis(700);
 
+/// What a listening without the wake word is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum For {
+    Yes,
+    FollowUp,
+}
+
 #[derive(Default)]
 pub struct Ears {
+    pub answering: Option<For>,
+    /// The panel is opening by itself: no keyboard, and no listening.
+    pub unasked: bool,
+    /// Opened when nothing is said any more, so that it does not hear itself.
+    pub then: Option<For>,
     /// Which listening is going on. What comes from an earlier one is ignored.
     pub turn: Option<u32>,
     /// What is about to open. Kept as it was decided: the rows may change until then.
@@ -39,9 +51,9 @@ pub struct Ears {
     /// Somebody said the wake word: the listening is going on already when the panel comes.
     woken: Option<u32>,
     /// The microphone is open for the wake word.
-    watching: bool,
+    pub(crate) watching: bool,
     /// This listening began with the wake word, and not with the hand.
-    called: bool,
+    pub(crate) called: bool,
     /// The panel came by the wake word and nothing was said yet, so the keyboard still belongs to whatever had it.
     pub meek: bool,
     /// What was put on the line as if it had been typed.
@@ -53,6 +65,11 @@ pub struct Ears {
 }
 pub fn too_soon(since: Option<Instant>, now: Instant) -> bool {
     since.is_some_and(|t| now.saturating_duration_since(t) < HIS_OWN)
+}
+/// A question that waits for his yes may switch the laptop off: he gets this much longer to read it before Enter is his yes.
+const TO_READ: Duration = Duration::from_millis(800);
+fn seen_at(now: Instant, asks: bool) -> Instant {
+    if asks { now.checked_sub(TO_READ).unwrap_or(now) } else { now }
 }
 /// The same after a key that has changed the line. What he types is his own, so Enter means it at once. Only where the panel came
 /// by its name he may still be writing his text elsewhere, and all of that lands here: then Enter counts when he has paused.
@@ -103,6 +120,9 @@ impl App {
         self.ears.since = None;
         self.st.by = if self.ears.woken.is_some() { By::Name } else { By::Hand };
         let insist = std::mem::take(&mut self.ears.insist);
+        if self.ears.unasked {
+            return;
+        }
         if let Some(turn) = self.ears.woken.take() {
             self.begins_by_name(turn);
         } else if insist || self.nobody_talks() && !self.st.unread_answer() {
@@ -112,7 +132,7 @@ impl App {
     }
     /// Whether Enter was meant for something else: see `HIS_OWN`.
     pub fn too_soon(&self) -> bool {
-        too_soon(self.ears.since, Instant::now())
+        too_soon(self.ears.since, seen_at(Instant::now(), self.st.confirm.is_some()))
     }
     /// A key has changed the line: see `typed`.
     pub fn types(&mut self) {
@@ -126,6 +146,7 @@ impl App {
         self.listening_to(turn);
         self.quieter(true);
         self.ears.called = true;
+        self.looks_called();
     }
     /// The one place where any listening is over, however it ended: he was understood or not, nobody spoke, a key, a click,
     /// the lock, a game, or the next one begins. Only `hush` calls it, once for each `listening_to`.
@@ -142,14 +163,16 @@ impl App {
         self.out(Out::Audio(smooth_platform::audio::Cmd::Lower(on)));
     }
     /// Every listening begins here, with and without the wake word.
-    fn listening_to(&mut self, turn: u32) {
+    pub(crate) fn listening_to(&mut self, turn: u32) {
         self.be_silent();
+        self.warm_early();
         if self.st.cfg.speech.on && self.st.cfg.speech.natural && !self.run.hands_off {
             smooth_platform::speak::warm();
         }
         self.cancel(Tick::Files);
         self.cancel(Tick::Mic);
         self.ears.turn = Some(turn);
+        self.ears.answering = None;
         // Whose voice it was before says nothing about this one.
         self.st.voice = None;
         (self.ears.other, self.ears.called) = (None, false);
@@ -276,6 +299,7 @@ impl App {
     /// The hand does something, so nothing opens by itself any more.
     pub fn wait(&mut self) {
         self.mind.by_hand();
+        self.ears.then = None;
         if self.ears.chosen.take().is_some() {
             self.cancel(Tick::Ask);
             self.st.ear = Ear::Off;
@@ -300,7 +324,17 @@ impl App {
                 // The row may be there since the first words, but what he types comes here only from now on.
                 self.ears.since = Some(Instant::now());
             }
-            self.listen_up();
+            // A yes is spoken or clicked: an Enter that was typed for another program must not get here.
+            if self.ears.answering != Some(For::Yes) {
+                self.listen_up();
+            }
+        }
+        if self.ears.answering == Some(For::Yes) {
+            return self.heard_yes(h);
+        }
+        // After a reply only he counts: without the wake word nothing shows that it was meant.
+        if self.ears.answering == Some(For::FollowUp) && matches!(h, Heard::Said(..)) && self.st.voice != Some(true) {
+            return self.hush();
         }
         let h = match h {
             Heard::Names => {
@@ -372,9 +406,34 @@ impl App {
             }
         }
     }
+    /// While something waits for a yes, what is heard is not written anywhere. The whole sentence is the yes, in his own
+    /// voice. Anything else, and silence: nothing happens.
+    fn heard_yes(&mut self, h: Heard) {
+        match h {
+            Heard::His => self.st.voice = Some(true),
+            Heard::On => self.st.ear = Ear::On,
+            Heard::Wait => self.st.ear = Ear::Starting,
+            Heard::Else(t) => self.ears.other = Some(t),
+            Heard::Said(t, _) => {
+                let other = self.ears.other.take();
+                let yes = self.st.voice == Some(true) && smooth_core::brain::says_yes(&t, other.as_deref());
+                self.hush();
+                if yes {
+                    self.say_yes();
+                } else {
+                    self.drop_yes();
+                }
+            }
+            Heard::End(_) | Heard::Missed | Heard::Names => {
+                self.hush();
+                self.drop_yes();
+            }
+            _ => {}
+        }
+    }
     /// Whether what was heard may be done without a hand. Where his voice was learned, somebody who only says the name has
     /// to be him, and where that could not be found out, it is not: then the row waits for Enter or a click.
-    fn may_do(&self) -> bool {
+    pub(crate) fn may_do(&self) -> bool {
         his(self.st.by, self.st.voice, voice::knows_him)
     }
     /// What is clear is done after a moment. The rest is for the hand.
@@ -385,6 +444,20 @@ impl App {
     }
     /// This is done in a moment, and that is what the line says until then.
     pub fn chosen(&mut self, act: Act, title: String) {
+        // One place for all that goes without a hand. What not everybody may do is only shown where nobody knows who spoke.
+        if crate::acts::check::unknown(self.st.by, self.st.voice) && !crate::acts::check::for_anybody(&act) {
+            self.st.ear = Ear::Unsure;
+            self.dirty |= topic::SEARCH;
+            return self.speak(Aloud::Waits);
+        }
+        // And what needs a yes is asked about.
+        if crate::acts::check::needs_yes(&act) {
+            let acts = match act {
+                Act::Do(v) => v,
+                a => vec![a],
+            };
+            return self.ask_yes(acts);
+        }
         self.ears.chosen = Some(act);
         self.st.ear = Ear::Got(title);
         self.later(Tick::Ask, SECOND_THOUGHT);
@@ -407,15 +480,22 @@ impl App {
         let t = found.unwrap_or(said);
         let sure = self.write(&t);
         self.hush();
+        if let Some(smooth_core::question::Question::Weather(day)) = smooth_core::question::read(&t).filter(|_| whole && self.st.cfg.looks.weather) {
+            self.weather_asked(day.date(self.st.today()));
+        }
         self.st.ear = Ear::Unsure;
         self.mouth.was_told(&t);
         self.go_on(clear && sure);
+        // It is one of ours, and waits for a hand because nobody knows who has said it. That was said, and it goes nowhere.
+        if clear && sure && self.may_do() && self.st.confirm.is_none() && self.ears.chosen.is_none() {
+            return;
+        }
         // Not one of ours. Perhaps Claude knows what is meant, unless there is more to come.
-        if whole && self.ears.chosen.is_none() && !smooth_core::deed::unfinished(&t) {
+        if whole && self.ears.chosen.is_none() && self.st.confirm.is_none() && !smooth_core::deed::unfinished(&t) {
             self.consult(&t);
         }
         // What is being done answers for itself, and what Claude is asked is answered when he is ready.
-        if self.ears.chosen.is_none() && !matches!(self.st.brain, Brain::Thinking(_)) && self.may_do() {
+        if self.ears.chosen.is_none() && self.st.confirm.is_none() && !matches!(self.st.brain, Brain::Thinking(_)) && self.may_do() {
             let what = match crate::search::fact(&self.st, &t) {
                 Some(f) => Aloud::Answer(f),
                 None if order_there => Aloud::Waits,
@@ -426,7 +506,7 @@ impl App {
         }
     }
     /// Put what was heard on the line, as if it had been typed. Whether one row is clearly meant.
-    fn write(&mut self, t: &str) -> bool {
+    pub(crate) fn write(&mut self, t: &str) -> bool {
         let (rows, sure) = crate::search::asked(&self.st, t);
         self.st.drafts.insert(Field::Search, TextBox::new(t));
         self.ears.written = t.into();
@@ -457,12 +537,27 @@ impl App {
     /// The half second for second thoughts is over.
     pub fn open_chosen(&mut self) {
         if let Some(a) = self.ears.chosen.take() {
+            // Taken before the act: closing the panel forgets it.
+            let prior = self.mind.trial.take().filter(|t| t.pending);
             if self.is_locked() {
                 self.st.ear = Ear::Off;
                 return;
             }
             self.note_heard();
+            let said = self.st.draft(Field::Search).trim().to_string();
+            let title = self.st.results.iter().find(|h| crate::search::same(&h.act, &a)).map_or_else(|| said.clone(), |h| h.title.clone());
+            let acts = crate::acts::check::to_try(&a, &title);
+            // Taken before the act as well: it closes the panel, and the answer goes with it.
+            let left = self.st.left_out();
+            let acts = prior.as_ref().map_or(acts, |t| t.acts.clone());
+            let order = (self.st.by, self.st.voice);
             self.act(a, self.keyboard());
+            if !acts.is_empty() {
+                self.try_out(prior, said, acts, order);
+            }
+            if let Some(left) = left {
+                self.say(&left, "");
+            }
         }
     }
 
@@ -493,6 +588,10 @@ mod tests {
         assert!(!code.contains("ears.turn = None"));
     }
     #[test]
+    fn the_second_reading_cannot_turn_a_no_into_a_yes() {
+        assert!(body(include_str!("hear.rs"), "fn heard_yes(&mut self").contains("self.st.voice == Some(true) && smooth_core::brain::says_yes(&t, other.as_deref());"));
+    }
+    #[test]
     fn who_calls_has_to_be_him() {
         for learned in [true, false] {
             // The panel was opened by a hand: he is there.
@@ -507,6 +606,7 @@ mod tests {
         let t = Instant::now();
         let at = |ms| t + Duration::from_millis(ms);
         assert!(too_soon(Some(t), t) && too_soon(Some(t), at(699)));
+        assert!(too_soon(Some(t), seen_at(at(1499), true)) && !too_soon(Some(t), seen_at(at(1500), true)) && !too_soon(Some(t), seen_at(at(700), false)));
         assert!(!too_soon(Some(t), at(700)) && !too_soon(None, t), "a panel that a hand has opened is not in anybody's way");
         // Asked before anything else is done with the key, and only about Enter: every other key still stops what is about
         // to open.
@@ -521,7 +621,8 @@ mod tests {
         // which rows it is about.)
         let own = include_str!("hear.rs");
         assert!(!body(own, "pub fn too_soon(&self)").contains("called"));
-        let answer = body(include_str!("acts/claude.rs"), "fn brain_changed(&mut self)");
+        assert!(body(include_str!("acts/claude.rs"), "fn brain_changed(&mut self)").contains("self.rows_anew();"));
+        let answer = body(include_str!("acts/claude.rs"), "pub(crate) fn rows_anew(&mut self)");
         assert!(answer.contains("came_under(") && answer.contains("self.ears.since = Some(Instant::now());"));
         // What he has typed or clicked himself is not held up.
         for (code, head, does) in [

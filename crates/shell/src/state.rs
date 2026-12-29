@@ -33,6 +33,8 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
     Island(Island),
+    /// What is left of the pill at the top while a window lies under it.
+    Line,
     Home,
     Start,
     /// "Good evening": say or type what to open.
@@ -154,6 +156,23 @@ pub enum Session {
     ShutDown,
 }
 
+/// What waits for a yes: exactly what will happen, and the words for it.
+#[derive(Clone)]
+pub struct Confirm {
+    pub acts: Vec<Act>,
+    /// Said by the acts themselves (`acts::check::words`), all of it.
+    pub title: String,
+    /// How the order was heard: what a later round goes by, whatever the yes sounded like.
+    pub by: smooth_core::brain::By,
+    pub voice: Option<bool>,
+    /// Whether a spoken yes counts. Only where a voice was learned; else it waits for Enter or a click.
+    pub aloud: bool,
+    /// The trial it came out of, so that the rounds do not begin again.
+    pub prior: Option<crate::acts::check::Trial>,
+    /// What of the same answer will not be done, as he is told it.
+    pub left: Option<String>,
+}
+
 /// A change to the settings.
 pub type Change = Rc<dyn Fn(&mut Config)>;
 
@@ -187,8 +206,8 @@ pub enum Act {
     CloseWindow(isize),
     Media(os::media::Cmd),
     Timer(i64),
-    /// Several things that were asked for in one sentence, done in their order once the panel is gone. Nothing that takes
-    /// something away, sends, locks or switches off is ever among them.
+    /// Several things that were asked for in one sentence, done in their order once the panel is gone. What switches something off or is sent is only among
+    /// them after his yes (`acts::check::needs_yes`).
     Do(Vec<Act>),
     /// Make what plays go on, or stop.
     Playing(bool),
@@ -207,6 +226,13 @@ pub enum Act {
     Brighter(i32),
     /// Switch it on. Says so when Windows has really done it.
     RadioOn(Radio),
+    RadioOff(Radio),
+    /// Ask the program to close its windows, as `WM_CLOSE` does. It is never ended by force.
+    AskClose(String),
+    /// His yes to what is shown.
+    Yes,
+    /// Open the list of what did not work, or throw it away.
+    Missed(bool),
     /// Seconds more for the timer that runs.
     MoreTime(i64),
     /// What, when, and whether it is to wake somebody.
@@ -256,6 +282,10 @@ pub enum Act {
     Agent(String),
     /// Bring the window of Claude to the front. All its chats are in there.
     Claude,
+    /// Put one of the bigger looks on the screen.
+    Look(crate::looks::Card),
+    /// Ask him for the folder of his photos.
+    ChoosePhotos,
     NoteDismiss(u32),
     NotesClear,
     CopyCode,
@@ -476,6 +506,14 @@ pub struct Shot {
     pub away: bool,
 }
 
+/// The pill at the top while the pointer is on it: it has grown, and the orb is what it shows first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Swollen {
+    pub monitor: isize,
+    /// How large the picture of the orb is, in units of the interface.
+    pub orb: f32,
+}
+
 /// What the pill is showing while closed; the first that applies.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pill {
@@ -559,6 +597,10 @@ pub struct State {
     pub plans: Vec<os::power::Plan>,
     pub in_use: os::privacy::InUse,
     pub ear: Ear,
+    /// What is being said out loud at this moment.
+    pub speaking: Option<String>,
+    /// Only `App::crowd` and the timer it waits for write it.
+    pub swollen: Option<Swollen>,
     /// It understands any sentence, not only "open" and a name.
     pub free: bool,
 
@@ -603,6 +645,8 @@ pub struct State {
     pub brain: Brain,
     /// The sentence that `brain` is about, as it stands on the line, without spaces around it.
     pub brain_said: String,
+    /// Shown and asked about, and not done before his yes.
+    pub confirm: Option<Confirm>,
     /// It failed twice in a row, and is not asked before this moment.
     pub brain_rests: Option<Instant>,
     /// How the panel was opened that is open now.
@@ -628,11 +672,19 @@ pub struct State {
     pub wifi_ask: Option<String>,
     pub switch: Vec<isize>,
     pub monitor: isize,
+    /// The main screen; 0 until the screens are known.
+    pub main_screen: isize,
     pub claude_ready: bool,
     pub autostart: bool,
 }
 
 impl State {
+    /// Today's to-dos: how many are ticked, and how many there are.
+    pub fn done_today(&self) -> (usize, usize) {
+        let today = self.today();
+        let all = || self.todos.iter().filter(|t| t.day == today);
+        (all().filter(|t| t.done).count(), all().count())
+    }
     pub fn new(cfg: Config, look: os::util::SystemLook) -> State {
         let accent = smooth_core::color::rgb(0x4ade80);
         let now = os::util::local_now();
@@ -671,6 +723,8 @@ impl State {
             plans: vec![],
             in_use: Default::default(),
             ear: Ear::Off,
+            speaking: None,
+            swollen: None,
             free: false,
             stats: Default::default(),
             cpu: Default::default(),
@@ -703,6 +757,7 @@ impl State {
             due: vec![],
             brain: Brain::Rest,
             brain_said: String::new(),
+            confirm: None,
             brain_rests: None,
             by: By::Hand,
             voice: None,
@@ -720,6 +775,7 @@ impl State {
             wifi_ask: None,
             switch: vec![],
             monitor: 0,
+            main_screen: 0,
             claude_ready: false,
             autostart: false,
         }

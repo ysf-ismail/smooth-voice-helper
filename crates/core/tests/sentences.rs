@@ -2,7 +2,7 @@
 //! `A` is done by itself when it was heard, `W` is shown and waits for his hand, `Q` is a question this laptop answers, and
 //! `N` does nothing at all. It is Saturday, 26 December 2026, 14:00.
 use smooth_core::date::{minutes, Date};
-use smooth_core::deed::{chatty, closes, doubtful, read, refused, unfinished, Deed};
+use smooth_core::deed::{chatty, doubtful, read, refused, unfinished, Deed};
 use smooth_core::place::{Area, Move};
 use smooth_core::question::{self, Question};
 use smooth_core::when::When;
@@ -54,6 +54,9 @@ fn say(d: &Deed) -> Option<String> {
         Deed::Bright(v) => format!("Bright {v}"),
         Deed::Brighter(v) => format!("Brighter {v}"),
         Deed::On(r) => format!("On {r:?}"),
+        Deed::Off(r) => format!("Off {r:?}"),
+        Deed::Close(n) => format!("Close {n:?}"),
+        Deed::Lock | Deed::Sleep | Deed::Restart | Deed::ShutDown => format!("{d:?}"),
         Deed::MoreTime(s) => format!("MoreTime {s}"),
         Deed::TimerPause(on) => format!("TimerPause {on}"),
         Deed::Remind(t, When::In(s)) => format!("Remind {t:?} in {s}"),
@@ -103,14 +106,14 @@ fn every_sentence_does_what_it_should() {
         let titled = read(text, &known).is_some_and(|d| d.iter().any(|d| matches!(d, Deed::Play(..) | Deed::Search(..))));
         let doubt = doubtful(text) || unfinished(text) || titled && chatty(text);
         let right = match mark {
-            "A" => did.as_deref() == Some(want) && !doubt && !refused(text) && !closes(text) && ask.is_none(),
+            "A" => did.as_deref() == Some(want) && !doubt && !refused(text) && ask.is_none(),
             "W" => did.as_deref() == Some(want) && doubt && !refused(text) && ask.is_none(),
             "Q" => ask.as_deref() == Some(want) && did.is_none(),
             "N" => did.is_none() && ask.is_none() && want.is_empty(),
             _ => panic!("{mark}"),
         };
         if !right {
-            wrong.push(format!("{mark} | {text} | {want}\n      did {did:?}, answered {ask:?}, doubt {doubt}, refused {}, closes {}", refused(text), closes(text)));
+            wrong.push(format!("{mark} | {text} | {want}\n      did {did:?}, answered {ask:?}, doubt {doubt}, refused {}", refused(text)));
         }
     }
     assert!(wrong.is_empty(), "{} of them are wrong:\n{}", wrong.len(), wrong.join("\n"));
@@ -154,17 +157,11 @@ fn it_does_not_matter_how_it_is_written() {
 }
 #[test]
 fn what_is_for_his_own_hand() {
-    for t in ["delete everything on my desktop", "Hey Claude, send a message to my dad", "shut down the computer", "lock my laptop", "please buy me a new phone", "restart the laptop", "sign out", "امسح كل حاجة", "ممكن تبعت رسالة", "اطفي اللابتوب", "اقفل الجهاز"] {
-        assert!(refused(t) && !closes(t) && deeds(t).is_none(), "{t}");
+    for t in ["delete everything on my desktop", "Hey Claude, send a message to my dad", "please buy me a new phone", "sign out", "امسح كل حاجة", "ممكن تبعت رسالة", "سجل خروج"] {
+        assert!(refused(t) && deeds(t).is_none(), "{t}");
     }
     for t in ["remind me to send the invoice", "restart the song", "play Send My Love", "pause", "", "open the door", "فكرني ابعت الفاتورة", "اقفل الصوت"] {
         assert!(!refused(t), "{t}");
-    }
-    for t in ["close chrome", "Close the window.", "quit spotify", "hey claude close word", "اقفل كروم", "ممكن تقفل كروم", "اقفلي الشباك ده"] {
-        assert!(closes(t) && deeds(t).is_none(), "{t}");
-    }
-    for t in ["close", "اقفل", "اقفل الصوت", "اقفل المزيكا", "اقفل التايمر", "اقفل الواي فاي", "اقفل اللابتوب", "close to you by the carpenters", "play closer", "open chrome", ""] {
-        assert!(!closes(t), "{t}");
     }
 }
 /// Every word more on the line is read again, with every key. 200 sentences take less than three frames.

@@ -242,6 +242,12 @@ impl App {
         let pill = |h: Option<(isize, Slot, Option<Place>)>| matches!(h, Some((_, Slot::Bar(Island::Pill), _)));
         if pill(was) != pill(hit) {
             self.pill_pointed(pill(hit));
+            self.cancel(Tick::Peek);
+            if self.on_top_pill().is_some() {
+                self.after(Tick::Peek, 150);
+            }
+            // It may have grown, and then it wants to know that the pointer is gone, or back.
+            self.crowd(n);
         }
         // Another surface than before: that one loses its highlight.
         if let Some((w, slot, _)) = was.filter(|w| hit.is_none_or(|h| (h.0, h.1) != (w.0, w.1))) {
@@ -281,7 +287,7 @@ impl App {
     /// Whether this is the panel that is open. Some are a layer of their own, and some are an island that has grown, on
     /// one of the screens.
     fn in_panel(&self, n: usize, slot: Slot) -> bool {
-        slot == Slot::Pop || matches!(slot, Slot::Bar(i) if self.shown.panel.as_ref().is_some_and(|p| p.monitor == self.screens[n].m.id && crate::overlay::grows_from(&p.what) == Some(i)))
+        slot == Slot::Pop || matches!(slot, Slot::Bar(i) if self.shown.panel.as_ref().is_some_and(|p| p.monitor == self.screens[n].m.id && crate::overlay::grows_from(&self.st, p.monitor, &p.what) == Some(i)))
     }
     /// Tooltips, and pictures of an app's windows when pointing at it.
     fn previews(&mut self, hit: Option<(isize, Slot, Option<Place>)>, spot: Option<(Act, Option<String>)>) {
@@ -892,7 +898,7 @@ impl App {
         let p = self.shown.menu.as_ref().or(self.shown.panel.as_ref())?;
         let n = self.screens.iter().position(|s| s.m.id == p.monitor)?;
         let slot = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().find(|s| self.screens[n].surface(*s).is_some());
-        Some((n, slot.or_else(|| crate::overlay::grows_from(&p.what).map(Slot::Bar))?))
+        Some((n, slot.or_else(|| crate::overlay::grows_from(&self.st, p.monitor, &p.what).map(Slot::Bar))?))
     }
     /// Move the focus along the reading order.
     fn step(&mut self, by: isize) {
@@ -1209,13 +1215,23 @@ impl App {
 
     // Dragging from other programs.
 
-    pub fn dragged(&mut self, h: isize, at: Option<(i32, i32)>) {
+    /// `own`: it comes from the bar itself, so only an app is of interest.
+    pub fn dragged(&mut self, h: isize, at: Option<(i32, i32)>, own: bool) {
         let Some(n) = self.index(h) else { return };
         match at {
             Some((x, y)) => {
                 self.at_the_edge(n);
                 let (x, y) = self.screens[n].point(x, y);
-                let on_pill = matches!(self.screens[n].hit(&self.st, x, y), Some((Slot::Bar(Island::Pill), _)));
+                let hit = self.screens[n].hit(&self.st, x, y);
+                let on_pill = matches!(hit, Some((Slot::Bar(Island::Pill), _)));
+                let app = match hit {
+                    Some((slot @ Slot::Bar(_), Some(p))) => self.screens[n].spot(slot, p).and_then(|(s, _)| if let Act::App(id) = &s.act { Some(id.clone()) } else { None }),
+                    _ => None,
+                };
+                self.aim(app);
+                if own {
+                    return;
+                }
                 if on_pill && self.shown.panel.is_none() && self.st.cfg.home.stash {
                     (self.st.tab, self.st.day) = (Tab::Stash, self.st.today());
                     if let (m, Some(r)) = (self.screens[n].m.id, self.screens[n].island(Island::Pill)) {
@@ -1224,11 +1240,55 @@ impl App {
                 }
                 self.cancel(Tick::Unhover);
             }
-            None => self.after(Tick::Unhover, 350),
+            None => {
+                self.aim(None);
+                if !own {
+                    self.after(Tick::Unhover, 350)
+                }
+            }
         }
     }
-    pub fn dropped(&mut self, _h: isize, files: Vec<String>, text: Option<String>) {
+    fn aim(&mut self, app: Option<String>) {
+        if self.aimed != app {
+            self.cancel(Tick::Spring);
+            if app.is_some() {
+                self.after(Tick::Spring, 450);
+            }
+            self.aimed = app;
+        }
+        crate::drop::ON_APP.store(self.aimed.is_some(), std::sync::atomic::Ordering::Relaxed);
+    }
+    /// The window comes forward while the file is still held, so that it can be let go in it.
+    pub fn spring(&mut self) {
+        let first = self.aimed.as_ref().and_then(|id| self.st.tasks.iter().find(|t| t.id == *id)).and_then(|t| t.windows.first().copied());
+        if let Some(h) = first.filter(|_| !self.run.hands_off) {
+            if self.st.active != h || self.st.wins.iter().any(|w| w.hwnd == h && w.minimized) {
+                wins::activate(h);
+            }
+        }
+    }
+    /// Open these with the app they were let go on. `false`: it is no program that opens files.
+    fn open_in(&self, id: &str, files: &[String]) -> bool {
+        let running = self.st.tasks.iter().find(|t| t.id == id).and_then(|t| t.windows.first()).and_then(|h| self.st.wins.iter().find(|w| w.hwnd == *h)).map(|w| w.exe.clone());
+        let known = self.st.apps.iter().find(|a| a.id == id).map(|a| a.target.clone());
+        let mut exes = [running, known].into_iter().flatten();
+        let fine = !files.is_empty() && files.iter().all(|f| (to_look_at(f) || to_read(f)) && std::path::Path::new(f).is_file());
+        fine && !self.run.hands_off && exes.find(|e| files.iter().all(|f| opens(e, f))).is_some_and(|e| util::run(&e, &in_quotes(files), false))
+    }
+    pub fn dropped(&mut self, _h: isize, files: Vec<String>, text: Option<String>, own: bool) {
         use smooth_core::stash::StashKind;
+        let app = self.aimed.take();
+        self.cancel(Tick::Spring);
+        crate::drop::ON_APP.store(false, std::sync::atomic::Ordering::Relaxed);
+        if let Some(id) = app.filter(|_| !files.is_empty()) {
+            if self.open_in(&id, &files) {
+                return self.after(Tick::Unhover, 350);
+            }
+        }
+        // It is on the shelf already.
+        if own {
+            return;
+        }
         if !files.is_empty() {
             self.keep(StashKind::Files(files));
         } else if let Some(t) = text.filter(|t| !t.trim().is_empty()) {
@@ -1277,6 +1337,74 @@ impl App {
         self.shown.picker = Some(Panel { what: What::Tip(text), monitor: id, from: rect(ux + side - 20.0, uy + 10.0, 40.0, 20.0) });
         self.dirty |= topic::VIEW;
     }
+}
+
+/// Programs that carry out what is in a file, with or without a version in the name. Somebody may have told Windows to open
+/// texts with one of them, and still nothing is handed to it here.
+fn runs_files(name: &str) -> bool {
+    const KINDS: [&str; 34] = [
+        "python", "pyw", "py.", "pypy", "ruby", "rubyw", "perl", "wperl", "php", "lua", "node", "deno", "bun", "java", "autohotkey", "autoit", "tclsh", "wish", "cmd", "powershell", "pwsh", "wscript",
+        "cscript", "mshta", "bash", "sh.", "git-", "mintty", "wsl", "rundll32", "regsvr32", "msiexec", "conhost", "windowsterminal",
+    ];
+    KINDS.iter().any(|k| name.starts_with(k))
+}
+/// Whether that program opens files of this kind: a browser, or one that Windows itself recommends for it.
+fn opens(exe: &str, file: &str) -> bool {
+    const BROWSERS: [&str; 5] = ["brave.exe", "chrome.exe", "msedge.exe", "firefox.exe", "vivaldi.exe"];
+    let e = exe.to_lowercase();
+    let name = e.rsplit(['\\', '/']).next().unwrap_or_default();
+    let end = file.rsplit_once('.').map(|x| format!(".{}", x.1.to_lowercase())).unwrap_or_default();
+    absolute(&e) && name.ends_with(".exe") && !e.contains("\\windowsapps\\") && !runs_files(name) && (READERS.contains(&name) || to_look_at(file) && (BROWSERS.contains(&name) || smooth_platform::apps::handlers(&end).iter().any(|h| h.to_lowercase() == e)))
+}
+/// Editors: they show what is in a file and carry out nothing.
+const READERS: [&str; 5] = ["code.exe", "cursor.exe", "notepad.exe", "notepad++.exe", "sublime_text.exe"];
+/// What is written by programmers. Only an editor gets it.
+fn to_read(f: &str) -> bool {
+    const CODE: [&str; 38] = [
+        "c", "h", "cpp", "hpp", "cc", "cs", "java", "kt", "py", "ipynb", "js", "mjs", "ts", "tsx", "jsx", "css", "scss", "rs", "go", "php", "rb", "lua", "sql", "sh", "ps1", "bat", "cmd", "xml", "yaml", "yml",
+        "toml", "ini", "cfg", "conf", "asm", "s", "vue", "r",
+    ];
+    ends_with_one(f, &CODE)
+}
+fn ends_with_one(f: &str, list: &[&str]) -> bool {
+    let end = f.rsplit(['\\', '/']).next().unwrap_or_default().rsplit_once('.').map(|x| x.1.to_lowercase());
+    absolute(f) && !f.contains('"') && end.is_some_and(|e| list.contains(&e.as_str()))
+}
+fn absolute(p: &str) -> bool {
+    let b = p.as_bytes();
+    p.starts_with("\\\\") || b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\'
+}
+/// A picture, a paper, a song: only what is meant to be looked at. Everything else is kept in the stash as before, and can
+/// still be let go in the window itself, which decides what it does with it.
+fn to_look_at(f: &str) -> bool {
+    const LOOKS: [&str; 54] = [
+        "png", "jpg", "jpeg", "jfif", "gif", "webp", "avif", "heic", "bmp", "tif", "tiff", "ico", "psd", "pdf", "txt", "md", "csv", "tsv", "log", "json", "rtf", "docx", "doc", "odt", "xlsx",
+        "xls", "ods", "pptx", "ppt", "odp", "epub", "mp4", "mov", "mkv", "webm", "avi", "m4v", "mp3", "wav", "m4a", "flac", "ogg", "opus", "srt", "html", "htm", "svg", "zip", "7z", "rar", "stl", "3mf", "aac", "wma",
+    ];
+    ends_with_one(f, &LOOKS)
+}
+/// Each file as one word of a command line. Backslashes just before the last quotation mark count double there.
+fn in_quotes(files: &[String]) -> String {
+    let one = |f: &String| format!("\"{f}{}\"", "\\".repeat(f.len() - f.trim_end_matches('\\').len()));
+    files.iter().map(one).collect::<Vec<_>>().join(" ")
+}
+#[test]
+fn a_file_goes_to_a_program_as_one_word() {
+    assert!(opens(r"C:\Program Files\Brave\brave.exe", r"C:\a.png") && opens(r"C:\x\MSEDGE.EXE", r"C:\a.pdf"));
+    assert!(["python3.12.exe", "py.exe", "cmd.exe", "javaw.exe", "autohotkeyu64.exe", "mintty.exe", "sh.exe"].iter().all(|n| runs_files(n)));
+    assert!(["brave.exe", "code.exe", "photoshop.exe", "vlc.exe", "winword.exe", "sharex.exe", "notepad.exe"].iter().all(|n| !runs_files(n)));
+    for no in ["", "brave.exe", r"C:\Program Files\WindowsApps\a\brave.exe", r"C:\x\readme.txt", r"C:\nowhere\python3.12.exe", r"C:\nowhere\mintty.exe", r"C:\Windows\System32\cmd.exe"] {
+        assert!(!opens(no, r"C:\a.txt"), "{no}");
+    }
+    assert!(to_look_at(r"C:\my shots\a b.PNG") && to_look_at(r"\\nas\papers\c.pdf") && to_look_at(r"C:\x\v1.2 notes.txt"));
+    for no in ["--evil", "/s.png", "a.png", r"C:\x\run.ps1", r"C:\x\run.BAT", r"C:\x\a.png.exe", r"C:\x\a.exe.", "C:\\a\" --evil.png", r"C:\", r"C:\folder", ""] {
+        assert!(!to_look_at(no), "{no}");
+    }
+    // Code goes to an editor and to nothing else, also where Windows would run it.
+    assert!(opens(r"C:\x\Code.exe", r"C:\a.py") && opens(r"C:\x\notepad.exe", r"C:\a.ps1") && to_read(r"C:\a.BAT"));
+    assert!(!opens(r"C:\x\brave.exe", r"C:\a.js") && !opens(r"C:\x\brave.exe", r"C:\a.ps1") && !to_read(r"C:\a.exe") && !to_read("a.py"));
+    assert!(opens(r"C:\x\brave.exe", r"C:\a.html"));
+    assert_eq!(in_quotes(&[r"D:\".into(), r"C:\my shots\x --switch.png".into()]), r#""D:\\" "C:\my shots\x --switch.png""#);
 }
 
 /// What the middle button does. On the pill it is for the music, whatever else stands there, and never for a message.

@@ -3,6 +3,7 @@ use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::StructuredStorage::{PropVariantToUInt32, PROPVARIANT};
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -131,6 +132,46 @@ pub fn load(path: &str, max: u32) -> Result<Pixels> {
         let (_, fr) = best.ok_or(Error::from(E_FAIL))?;
         copy_out(&f, &fr.cast()?, max)
     }
+}
+/// A photo from a camera or a phone, the right way up, scaled down like `load`.
+pub fn photo(path: &str, max: u32) -> Result<Pixels> {
+    unsafe {
+        let f = wic()?;
+        let d = f.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        let fr = d.GetFrame(0)?;
+        // Only a JPEG says how the camera was held, and only where one is asked for.
+        let held = fr.GetMetadataQueryReader().ok().and_then(|q| {
+            let mut v = PROPVARIANT::default();
+            q.GetMetadataByName(w!("/app1/ifd/{ushort=274}"), &mut v).ok()?;
+            PropVariantToUInt32(&v).ok()
+        });
+        Ok(upright(copy_out(&f, &fr.cast()?, max)?, held.unwrap_or(1)))
+    }
+}
+/// Turn and mirror by the orientation number of a photo (1 to 8; anything else leaves it as it is).
+pub fn upright(p: Pixels, held: u32) -> Pixels {
+    if !(2..=8).contains(&held) {
+        return p;
+    }
+    let (w, h) = (p.w as usize, p.h as usize);
+    // From 5 on the picture lies on its side.
+    let (nw, nh) = if held >= 5 { (h, w) } else { (w, h) };
+    let mut out = vec![0u8; p.bgra.len()];
+    for y in 0..nh {
+        for x in 0..nw {
+            let (sx, sy) = match held {
+                2 => (w - 1 - x, y),
+                3 => (w - 1 - x, h - 1 - y),
+                4 => (x, h - 1 - y),
+                5 => (y, x),
+                6 => (y, h - 1 - x),
+                7 => (w - 1 - y, h - 1 - x),
+                _ => (w - 1 - y, x),
+            };
+            out[(y * nw + x) * 4..(y * nw + x) * 4 + 4].copy_from_slice(&p.bgra[(sy * w + sx) * 4..(sy * w + sx) * 4 + 4]);
+        }
+    }
+    Pixels { w: nw as u32, h: nh as u32, bgra: out }
 }
 pub fn decode(bytes: &[u8], max: u32) -> Result<Pixels> {
     unsafe {
@@ -277,6 +318,22 @@ mod tests {
         p.behind_glass(true);
         let (b, g) = (p.bgra[0] as f32, p.bgra[1] as f32);
         assert!(b < 190.0 && g / b < 0.7, "{b} {g}");
+    }
+    #[test]
+    fn a_photo_is_turned_the_way_it_was_held() {
+        // Two beside each other: A and B.
+        let p = Pixels { w: 2, h: 1, bgra: vec![1, 1, 1, 255, 2, 2, 2, 255] };
+        let first = |held| {
+            let v = upright(p.clone(), held);
+            (v.w, v.h, v.bgra[0], v.bgra[4])
+        };
+        assert_eq!(first(1), (2, 1, 1, 2));
+        assert_eq!(first(2), (2, 1, 2, 1));
+        assert_eq!(first(3), (2, 1, 2, 1));
+        // Turned a quarter to the right, the left end is at the top.
+        assert_eq!(first(6), (1, 2, 1, 2));
+        assert_eq!(first(8), (1, 2, 2, 1));
+        assert_eq!(first(99), (2, 1, 1, 2));
     }
     #[test]
     fn blur_keeps_brightness() {

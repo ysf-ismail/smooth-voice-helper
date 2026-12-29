@@ -51,12 +51,13 @@ choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
 choice!(Lang { Auto, En, Pl });
-choice!(Size { Normal, Small, Large, Larger });
+choice!(Size { Normal, Small, Large, Larger, ExtraSmall });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
 
 impl Size {
     pub fn factor(self) -> f32 {
         match self {
+            Size::ExtraSmall => 0.76,
             Size::Small => 0.88,
             Size::Normal => 1.0,
             Size::Large => 1.14,
@@ -141,6 +142,7 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    pub looks: Looks,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -195,6 +197,8 @@ pub struct Look {
 #[serde(default)]
 pub struct Bar {
     pub edge: Edge,
+    /// The pill leaves the bar and stands alone at the top of the main screen.
+    pub pill_top: bool,
     pub look: Dress,
     pub order: Vec<Island>,
     pub all_screens: bool,
@@ -227,6 +231,21 @@ pub struct Home {
 pub struct WeatherCfg {
     pub town: Option<Town>,
     pub units: Units,
+}
+
+/// The bigger looks. Every one of them is off until he turns it on.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Looks {
+    /// The orb over the whole screen while it listens or speaks, after its name was said.
+    pub orb: bool,
+    /// A card with the next hours when the weather is asked for. Only with a town.
+    pub weather: bool,
+    /// His photos out of `photos`. Nothing is read until a folder is chosen.
+    pub slideshow: bool,
+    pub photos: String,
+    /// A planet that grows with the to-dos of the day.
+    pub planet: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -307,7 +326,11 @@ pub struct Ai {
     /// The `claude.exe` to use; empty: look for it.
     pub brain_path: String,
     pub brain_model: String,
+    /// How hard the quick half thinks: low, medium, high, xhigh or max. Anything else is low.
+    pub brain_effort: String,
     pub work_model: String,
+    /// What did not work is written down in `missed.txt`.
+    pub missed: bool,
     /// The folder the worker may read in.
     pub work_folder: String,
     /// Where the past chats lie; empty: they are not looked at.
@@ -355,6 +378,7 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
+            pill_top: false,
             look: Dress::Clear,
             order: vec![Cpu, Status, Pill, Apps, Claude],
             all_screens: true,
@@ -400,10 +424,13 @@ pub struct Speech {
     pub greet: bool,
     /// The name in that greeting. Empty: the first of `general.name` that is not a title.
     pub call_me: String,
+    /// After a spoken reply the microphone stays open for a moment, without the wake word, for his voice only.
+    pub follow_up: bool,
 }
 impl Default for Speech {
     fn default() -> Self {
-        Self { on: false, natural: false, voice: "en-GB-RyanNeural".into(), voice_ar: "ar-EG-ShakirNeural".into(), rate: -8, pitch: -12, greet: true, call_me: String::new() }
+        // Ava, for both languages: it speaks Arabic too.
+        Self { on: false, natural: false, voice: "en-US-AvaMultilingualNeural".into(), voice_ar: "en-US-AvaMultilingualNeural".into(), rate: 4, pitch: 0, greet: true, call_me: String::new(), follow_up: true }
     }
 }
 impl Default for Alerts {
@@ -439,8 +466,10 @@ impl Default for Ai {
             anyone: false,
             work: false,
             brain_path: String::new(),
-            brain_model: "haiku".into(),
+            brain_model: "sonnet".into(),
+            brain_effort: "low".into(),
             work_model: "sonnet".into(),
+            missed: true,
             work_folder: String::new(),
             chats_folder: String::new(),
         }
@@ -487,9 +516,33 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            looks: section(&t, "looks"),
         };
+        // A file from before `brain_effort` holds the old defaults as if he had chosen them.
+        if t.get("ai").and_then(|a| a.as_table()).is_some_and(|a| !a.contains_key("brain_effort")) {
+            c.new_defaults();
+        }
         c.repair();
         c
+    }
+    /// What was a default then becomes the default of now. Whatever he has changed stays.
+    fn new_defaults(&mut self) {
+        let (ai, speech) = (Ai::default(), Speech::default());
+        if self.ai.brain_model == "haiku" {
+            self.ai.brain_model = ai.brain_model;
+        }
+        if self.speech.voice == "en-GB-RyanNeural" {
+            self.speech.voice = speech.voice;
+        }
+        if self.speech.voice_ar == "ar-EG-ShakirNeural" {
+            self.speech.voice_ar = speech.voice_ar;
+        }
+        if self.speech.rate == -8 {
+            self.speech.rate = speech.rate;
+        }
+        if self.speech.pitch == -12 {
+            self.speech.pitch = speech.pitch;
+        }
     }
     pub fn repair(&mut self) {
         let mut seen = std::collections::HashSet::new();
@@ -529,6 +582,7 @@ mod tests {
         c.bar.icons.insert("app".into(), "C:\\x.png".into());
         c.weather.town = Some(Town { name: "Łódź".into(), region: "PL".into(), lat: 51.7, lon: 19.4 });
         c.bar.pins = Some(vec!["a".into()]);
+        c.looks = Looks { orb: true, weather: true, slideshow: true, photos: "D:/Photos".into(), planet: true };
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
     #[test]
@@ -556,11 +610,26 @@ mod tests {
     fn nothing_goes_to_claude_until_it_is_switched_on() {
         let mut c = Config::parse("[search]\nwake = true\n[ai]\nwarn = false\n");
         assert!(!c.ai.brain && !c.ai.anyone && !c.ai.work && c.ai.work_folder.is_empty() && c.search.browser.is_empty());
-        assert_eq!((c.ai.brain_model.as_str(), c.ai.work_model.as_str()), ("haiku", "sonnet"));
+        assert_eq!((c.ai.brain_model.as_str(), c.ai.work_model.as_str(), c.ai.brain_effort.as_str(), c.ai.missed), ("sonnet", "sonnet", "low", true));
+        assert_eq!((c.speech.voice.as_str(), c.speech.voice_ar.as_str(), c.speech.rate, c.speech.pitch, c.speech.follow_up), ("en-US-AvaMultilingualNeural", "en-US-AvaMultilingualNeural", 4, 0, true));
         // What stands behind the accounts in the file is not lost.
         c.ai.accounts.insert("work".into(), Seat::Panel);
         c.ai.brain = true;
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+    #[test]
+    fn the_old_defaults_of_a_stored_file_become_the_new_ones() {
+        let old = "[speech]\non = true\nnatural = true\nvoice = \"en-GB-RyanNeural\"\nvoice_ar = \"ar-EG-ShakirNeural\"\nrate = -8\npitch = -12\n[ai]\nbrain = true\nbrain_model = \"haiku\"\nwork_model = \"sonnet\"\n";
+        let c = Config::parse(old);
+        let ava = "en-US-AvaMultilingualNeural";
+        assert_eq!((c.ai.brain_model.as_str(), c.speech.voice.as_str(), c.speech.voice_ar.as_str(), c.speech.rate, c.speech.pitch), ("sonnet", ava, ava, 4, 0));
+        assert!(c.ai.brain && c.speech.on && c.speech.natural);
+        // What he had chosen himself stays.
+        let c = Config::parse(&old.replace("haiku", "opus").replace("en-GB-RyanNeural", "en-US-EmmaNeural").replace("rate = -8", "rate = 2"));
+        assert_eq!((c.ai.brain_model.as_str(), c.speech.voice.as_str(), c.speech.rate), ("opus", "en-US-EmmaNeural", 2));
+        // Once only: a file that has been written since keeps what it says.
+        let c = Config::parse(&format!("{old}brain_effort = \"low\"\n"));
+        assert_eq!((c.ai.brain_model.as_str(), c.speech.voice.as_str(), c.speech.rate), ("haiku", "en-GB-RyanNeural", -8));
     }
     #[test]
     fn settings_from_before_a_switch_are_kept() {

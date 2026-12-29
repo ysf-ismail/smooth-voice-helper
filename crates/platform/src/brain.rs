@@ -34,6 +34,7 @@ pub struct Setup {
     pub maker: Maker,
     pub path: String,
     pub model: String,
+    pub effort: String,
     pub work_model: String,
     pub folder: String,
     pub chats: String,
@@ -43,7 +44,7 @@ pub struct Setup {
 }
 impl Setup {
     pub fn of(c: &Ai) -> Setup {
-        Setup { maker: c.maker, path: c.brain_path.clone(), model: c.brain_model.clone(), work_model: c.work_model.clone(), folder: c.work_folder.clone(), chats: c.chats_folder.clone(), anyone: false }
+        Setup { maker: c.maker, path: c.brain_path.clone(), model: c.brain_model.clone(), effort: c.brain_effort.clone(), work_model: c.work_model.clone(), folder: c.work_folder.clone(), chats: c.chats_folder.clone(), anyone: false }
     }
 }
 /// Why there is no answer. The words for the screen are in `state::trouble` of the shell.
@@ -281,6 +282,15 @@ fn model<'a>(name: &'a str, or: &'a str) -> &'a str {
         or
     }
 }
+/// How hard it is to think. Claude Code 2.1.240 knows these, and anything else is low.
+fn effort(name: &str) -> &str {
+    let name = name.trim();
+    if ["low", "medium", "high", "xhigh", "max"].contains(&name) {
+        name
+    } else {
+        "low"
+    }
+}
 /// A folder on this laptop that is there.
 fn folder(name: &str) -> Option<PathBuf> {
     Some(PathBuf::from(name.trim())).filter(|p| local(p) && p.is_dir())
@@ -325,7 +335,7 @@ impl Brain for Maker {
         let more = chats.as_deref().map(|c| ["--add-dir", c]);
         let v: Vec<&str> = match kind {
             Kind::Quick => vec![
-                "-p", "--model", model(&s.model, "haiku"), "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--no-chrome", "--system-prompt", SYSTEM,
+                "-p", "--model", model(&s.model, "sonnet"), "--effort", effort(&s.effort), "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--no-chrome", "--system-prompt", SYSTEM,
             ],
             Kind::Worker => ["-p", "--model", model(&s.work_model, "sonnet"), "--tools", LOOKING, "--allowedTools", "WebSearch", "--disallowedTools", &closed]
                 .into_iter()
@@ -1280,7 +1290,7 @@ mod tests {
             let _ = std::fs::create_dir_all(&p);
             p.to_string_lossy().into_owned()
         };
-        Setup { maker: Maker::Claude, path: fake().to_string_lossy().into_owned(), model: format!("fake-{how}"), work_model: format!("fake-{how}"), folder: at("his work"), chats: at("his chats"), anyone: false }
+        Setup { maker: Maker::Claude, path: fake().to_string_lossy().into_owned(), model: format!("fake-{how}"), effort: String::new(), work_model: format!("fake-{how}"), folder: at("his work"), chats: at("his chats"), anyone: false }
     }
     fn listener() -> (Post<News>, Receiver<News>) {
         let (tx, rx) = channel();
@@ -1349,7 +1359,7 @@ mod tests {
         assert_eq!(
             line(Kind::Quick),
             [
-                "-p", "--model", "haiku", "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--no-chrome", "--system-prompt", SYSTEM, "--input-format", "stream-json",
+                "-p", "--model", "haiku", "--effort", "low", "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--no-chrome", "--system-prompt", SYSTEM, "--input-format", "stream-json",
                 "--output-format", "stream-json", "--verbose"
             ]
         );
@@ -1399,7 +1409,7 @@ mod tests {
         );
         // The name of a model cannot bring an option in.
         for bad in ["", " ", "--tools", "-x", "a b", "haiku\n--tools", "a\"b", &"m".repeat(81)] {
-            assert_eq!(Maker::Claude.options(Kind::Quick, &Setup { model: bad.into(), ..Default::default() }).unwrap()[2], "haiku", "{bad}");
+            assert_eq!(Maker::Claude.options(Kind::Quick, &Setup { model: bad.into(), ..Default::default() }).unwrap()[2], "sonnet", "{bad}");
         }
         assert_eq!(model("claude-sonnet-5-6[1m]", "haiku"), "claude-sonnet-5-6[1m]");
     }

@@ -38,7 +38,7 @@ Google, Gemini and Antigravity are trademarks of Google LLC. This project is not
 - **Several orders in one sentence:** play a song in Spotify or on YouTube, search, pause, skip, loudness, brightness,
   timers, reminders and alarms, to-dos, screenshots, arranging windows. A row says what will happen. If a part is not
   understood, nothing is done.
-- Locking, switching off, deleting, sending and buying are not part of it.
+- Deleting, sending and buying are not part of it. (Since version 1.1 it can close programs, lock and switch off, see below.)
 - **Speech on the laptop.** With `ears.py` next to the program (Python with faster-whisper), any spoken sentence is
   written down on the laptop; nothing is recorded or sent for that. Without it the speech engine of Windows knows the
   names of programs.
@@ -83,6 +83,58 @@ Off until it is switched on (Settings, AI limits).
 - A purple cover or wallpaper no longer turns the bar purple. Quick settings always say who has the microphone.
 - The settings pages and the first window say what goes online.
 
+## 29 December 2026: version 1.1
+
+**The voice**
+
+- The natural voice is Ava, one voice for English and Arabic (`en-US-AvaMultilingualNeural`). A settings file of 1.0 that
+  still holds the old default voice gets the new one; a voice you chose yourself stays.
+- If the natural voice cannot be reached it tries again, and then says nothing: the words are on the screen. A voice of
+  Windows no longer jumps in.
+- What you typed is answered aloud as well, not only what you said. So with the natural voice on, these answers go to
+  Microsoft's speech service too.
+- The voice and the program of the helper are started as soon as somebody begins to speak, so an answer comes sooner. No words
+  are sent at that moment.
+
+**What it understands and does**
+
+- More orders without any AI: close a program (as its cross does, so it may ask you to save), lock, sleep, restart, shut
+  down, Wi-Fi and Bluetooth off, and a timer that is stopped, paused, continued or made longer.
+- An answer of the helper may hold several jobs. One that is unknown or badly filled is left out, and it says so; the good
+  ones are done.
+- After a job the bar looks whether it worked. If it did not, it may ask the helper at most twice more about the part that
+  failed. For that the helper gets the sentence again, with what failed and why. After "Hey Gemini" from a voice nobody knows
+  this does not happen.
+- It answers in the language of the question. Small talk ("how are you", "thank you") and the time of sunrise and sunset are
+  answered on the laptop. For the sun it needs the town you chose.
+- For a question about the weather, the sun or where you are, the helper is told your chosen town and its weather, if you
+  typed or clicked. Never for a question that came in after "Hey Gemini".
+- What did not work is listed in `missed.txt`, one line each, and stays on the laptop (Settings, AI limits; can be switched off
+  and cleared).
+
+**Who may do what: stricter than before**
+
+- After the wake word, from a voice nobody knows, only the things of 1.0 are done at once: open, play, search, sound,
+  brightness, windows, screenshot, Wi-Fi and Bluetooth on, timers, reminders, to-dos, reading, opening what it remembers.
+  Everything else waits for Enter or a click: closing, locking, sleep, restart, shut down, a radio off, something new to remember.
+- Sleep, restart, shut down, closing several programs and switching a radio off also ask when you typed or clicked. The
+  question names what will happen, and needs Enter or a click.
+- A spoken "yes" only counts with a voice check. Without one it never does.
+- If you opened it with a click, one program is closed and the laptop is locked at once.
+
+**Looks** (all off until you switch them on in the settings, except the orb in Ask)
+
+- "Pill at the top": the middle of the bar stands alone at the top edge. It shrinks to a line while a window lies under it,
+  and grows while the pointer is on it.
+- The orb: large in Ask, small beside the pill at the top. It moves only while somebody speaks, it works, or something ended.
+- "Full-screen orb", "Weather card", "Photo slideshow" (photos of one folder you choose; they are read on the laptop and go
+  nowhere) and "Growing planet", which grows with the to-dos of today that you have ticked. None of them covers a game, a call
+  or a full screen, and a click sends them away.
+- A new size, "Extra small". A file can be dragged onto a program in the bar to open it there.
+
+**Not tried in 1.1:** most of it was checked by tests and not by hand in this copy, above all the new orders with Gemini as
+the helper, and the bigger looks on more than one screen.
+
 ## What it can see, and what leaves the laptop
 
 While it runs it sees every key (that is how Alt+Tab and the Windows key work; keys are not written down), reads
@@ -90,8 +142,8 @@ notifications, watches the clipboard and knows which program is in front. Screen
 
 | What | Where it goes | When |
 |---|---|---|
-| Words for the helper, and what is listed above with them | Anthropic (Claude) or Google (Gemini) | the helper is switched on |
-| The sentence it speaks, also the greeting with your first name | Microsoft's speech service | the natural voice is on |
+| Words for the helper, and what is listed above with them: the sentences before, names of programs, what it remembers, what failed, and for questions about outside your town and its weather | Anthropic (Claude) or Google (Gemini) | the helper is switched on |
+| The sentence it speaks, also the greeting with your first name and the answer to what you typed | Microsoft's speech service | the natural voice is on |
 | A song asked for on YouTube | youtube.com | you ask for it |
 | A town you search for, then its weather | open-meteo.com | you choose a town |
 | Calendar addresses, a GitHub name, an address for limits | those addresses | you type them in |

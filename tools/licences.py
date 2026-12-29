@@ -64,9 +64,9 @@ out = ['Third-party libraries in smooth.exe and check-gemini.exe', '',
        'These libraries are compiled into the two programs. Each entry names the licence and the texts further down that',
        'came with that library. The programs themselves are under GPL-3.0 (LICENSE); the parts in crates/motion,',
        'crates/shapes and crates/compose carry their own licence files.', '']
-# What the GNU toolchain of Rust puts into every program. Its texts are in tools/licences.
+# What the GNU toolchain of Rust puts into every program, and the pictures of the orb. Their texts are in tools/licences.
 kit = {}
-for f in ('gcc-runtime-exception.txt', 'winpthreads.txt'):
+for f in ('gcc-runtime-exception.txt', 'winpthreads.txt', 'ultron-notice.txt', 'ultron-license.txt'):
     with io.open(os.path.join(root, 'tools', 'licences', f), encoding='utf-8') as o:
         kit[f] = texts.setdefault('\n'.join(l.rstrip() for l in o.read().splitlines()).strip('\n'), len(texts) + 1)
 plain = {k: next((n for t, n in texts.items() if t.lstrip().startswith(k)), None) for k in ('Permission is hereby granted', 'Apache License')}
@@ -80,6 +80,9 @@ entries_of_the_kit = [
 for name, version, licence, repo, numbers in entries:
     out.append('%s %s | %s | %s | text %s' % (name, version, licence, repo, ', '.join(map(str, numbers))))
 out += ['', 'What the tools that build them put into both programs:', ''] + entries_of_the_kit[:-1]
+out += ['', 'Pictures in smooth.exe:', '',
+        'the orb (crates/shell/orb/*.png), drawn with the neural orb of Ultron and changed, see THIRD-PARTY.md | Apache-2.0 | '
+        'https://github.com/codeWithNitish01/OpenUltron | text %d, %d' % (kit['ultron-notice.txt'], kit['ultron-license.txt'])]
 for t, n in sorted(texts.items(), key=lambda x: x[1]):
     out += ['', '=' * 100, 'Text %d' % n, '=' * 100, '', t]
 with io.open(os.path.join(root, 'THIRD-PARTY-LICENSES.txt'), 'w', encoding='utf-8', newline='\n') as o:

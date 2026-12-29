@@ -1,6 +1,8 @@
 # Installs Smooth Voice Helper (one says "Hey Gemini") for the person who is signed in to this laptop. Started by "Install Hey Gemini.cmd".
 #
-#   setup.ps1            asks once, then does it. It can be run again: what is there already is left as it is
+#   setup.ps1            asks once, then does it. It can be run again: what is there already is left as it is. Over an older
+#                        version it is an update: settings, to-dos, notes and the login stay, and if a step fails the old
+#                        version is put back
 #   setup.ps1 -DryRun    only looks, and says what it would do. It changes nothing, downloads nothing and starts nothing
 #   setup.ps1 -CheckGemini   what "Check Gemini.cmd" starts, later: the check again, and Gemini on or off after it
 #
@@ -25,6 +27,9 @@ $config = Join-Path $env:LOCALAPPDATA 'Smooth\config.toml'
 $link = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Smooth.lnk'
 $desk = [Environment]::GetFolderPath('Desktop')
 $reg = 'HKCU:\Software\Microsoft\Windows\CurrentVersion'
+$version = '1.1'
+# The version from before, as it was, while an update runs.
+$kept = Join-Path $own 'before-update'
 # What Python's own folder has to have, to be copied for the helper that listens.
 $five = 'python.exe', 'python312.dll', 'python3.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'
 $needs = 4GB
@@ -36,6 +41,10 @@ $sound = [ordered]@{
 }
 $script:step = 0
 $script:was = $false
+$script:old = ''
+$script:swap = $false
+$script:on = $false
+$script:want = $true
 $script:icons = @()
 
 # ---- small tools
@@ -54,6 +63,11 @@ function Add-Note([string]$line) {
     New-Item -ItemType Directory -Force $own | Out-Null
     if (-not (Has-Note $line)) { [IO.File]::AppendAllText($notes, "$line`r`n") }
 }
+function Remove-Note([string]$line) {
+    if (-not (Has-Note $line)) { return }
+    [IO.File]::WriteAllLines("$notes.new", [string[]]@([IO.File]::ReadAllLines($notes) | Where-Object { $_ -ne $line }))
+    Move-Item -LiteralPath "$notes.new" $notes -Force
+}
 # A program with words in this window. Its last number decides.
 function Run-Tool([string]$what, [string]$file, [string[]]$say) {
     & $file $say | Out-Host
@@ -69,13 +83,94 @@ function Run-Smooth([string]$file, [string]$what) {
 function Get-Bars { @(Get-Process smooth -ErrorAction SilentlyContinue) }
 # Started by Explorer, so that it does not end together with this window, and gets fresh settings from Windows.
 function Start-Bar { Start-Process explorer.exe ('"' + $link + '"') }
-function Stop-Bar {
+function Get-Ears { @(Get-Process python -ErrorAction SilentlyContinue | Where-Object Path -eq "$app\ears\python.exe") }
+# Afterwards both are gone, or it stops here: a file in use cannot be replaced, and an old bar with new helpers is no version at all.
+function Stop-Bar([int]$tries = 60) {
     if (Get-Bars | Where-Object Path -eq $exe) { $script:was = $true; Run-Smooth $exe '--quit' }
     # The helper that listens goes with it, a moment later.
-    foreach ($i in 1..40) {
-        if (-not (Get-Process python -ErrorAction SilentlyContinue | Where-Object Path -eq "$app\ears\python.exe")) { return }
+    foreach ($i in 1..$tries) {
+        if (-not (Get-Bars | Where-Object Path -eq $exe) -and -not (Get-Ears)) { return }
         Start-Sleep -Milliseconds 250
     }
+    Stop-Here 'the bar that is there does not end. Right click on it, Quit, wait a few seconds and start this again. If that does not help, restart the laptop first.'
+}
+
+# ---- an update: what is there is kept until the new version runs
+
+# '' if nothing is installed, or if the very first run of a setup has not come to its end. The first version left no number.
+function Get-Installed {
+    if (-not ((Has-Note 'hey gemini') -and (Test-Path -LiteralPath $exe)) -or (Has-Note 'not finished')) { return '' }
+    $l = @([IO.File]::ReadAllLines($notes) -match '^version \d+(\.\d+)+$')
+    if ($l) { $l[-1].Substring(8) } else { '1.0' }
+}
+function Set-Version {
+    $l = @([IO.File]::ReadAllLines($notes) | Where-Object { $_ -notmatch '^version |^not finished$' }) + "version $version"
+    [IO.File]::WriteAllLines("$notes.new", [string[]]$l)
+    Move-Item -LiteralPath "$notes.new" $notes -Force
+}
+# Each file an update replaces, and the name it has while it is kept. "config.toml" is among them: the settings are written too.
+function Get-Kept {
+    $all = [ordered]@{ 'config.toml' = $config }
+    foreach ($f in 'smooth.exe', 'ears.py', 'speak.py', 'ears.txt') { $all[$f] = Join-Path $app $f }
+    foreach ($f in Get-ChildItem -LiteralPath "$app\wake" -Filter '*.npz' -File -ErrorAction SilentlyContinue) { $all["wake-$($f.Name)"] = $f.FullName }
+    foreach ($f in 'remove.ps1', 'Remove Hey Gemini.cmd', 'bring-taskbar-back.ps1', 'Bring my taskbar back.cmd', 'LICENSE', 'THIRD-PARTY-LICENSES.txt', 'OUR-CHANGES.md') { $all[$f] = Join-Path $own $f }
+    $all
+}
+function Save-Old {
+    # From a run that was cut off, by the battery for example. That is the old version; what stands in its place now may be half a new one.
+    if (Test-Path -LiteralPath "$kept\complete.txt") { $script:swap = $true; return }
+    if (Test-Path -LiteralPath $kept) { Remove-Item -LiteralPath $kept -Recurse -Force }
+    New-Item -ItemType Directory -Force $kept | Out-Null
+    $all = Get-Kept
+    $lines = foreach ($f in $all.Keys) {
+        if (-not (Test-Path -LiteralPath $all[$f])) { continue }
+        Copy-Item -LiteralPath $all[$f] (Join-Path $kept $f)
+        if ((Get-FileHash -LiteralPath (Join-Path $kept $f)).Hash -ne (Get-FileHash -LiteralPath $all[$f]).Hash) { Stop-Here "$f of the old version could not be kept. Nothing was replaced." }
+        "$f|$($all[$f])"
+    }
+    # Written last. Without it nothing is put back from here.
+    [IO.File]::WriteAllLines("$kept\complete.txt", [string[]]$lines)
+    $script:swap = $true
+}
+# True if every file of the old version stands where it was.
+function Restore-Old {
+    $good = $true
+    foreach ($l in [IO.File]::ReadAllLines("$kept\complete.txt")) {
+        $f, $to = $l -split '\|', 2
+        $from = Join-Path $kept $f
+        foreach ($i in 1..5) {
+            try { Copy-Item -LiteralPath $from $to -Force; if ((Get-FileHash -LiteralPath $from).Hash -eq (Get-FileHash -LiteralPath $to).Hash) { break } } catch { }
+            Start-Sleep -Milliseconds 500
+        }
+        if (-not (Test-Path -LiteralPath $to) -or (Get-FileHash -LiteralPath $from).Hash -ne (Get-FileHash -LiteralPath $to).Hash) { $good = $false }
+    }
+    $good
+}
+function Remove-Kept { $script:swap = $false; if (Test-Path -LiteralPath $kept) { Remove-Item -LiteralPath $kept -Recurse -Force -ErrorAction SilentlyContinue } }
+# Whether the bar and its guard are both there.
+function Wait-Bar([int]$tries = 60) {
+    foreach ($i in 1..$tries) { if (@(Get-Bars | Where-Object Path -eq $exe).Count -ge 2) { return $true }; Start-Sleep -Milliseconds 500 }
+    $false
+}
+function Invoke-Rescue([string]$script) { & $script }
+# After a step that failed: the old version again if it was being replaced, and in any case a bar or the taskbar of Windows.
+function Undo-Update {
+    $back = $true
+    # Once the new bar has been started, only this tells that one belongs there.
+    $needed = $script:was -or $script:swap
+    if ($script:swap) {
+        try { Stop-Bar } catch { Say '  The new bar did not end by itself.' }
+        $back = Restore-Old
+        if ($back) { Remove-Kept; Say "Version $($script:old) was put back, with the settings it had." }
+        else { Write-Host "Not every file of version $($script:old) could be put back. They are kept in $kept. Start this installer again: it goes on from there." -ForegroundColor Red }
+    }
+    if ($back -and $needed -and (Test-Path -LiteralPath $exe)) {
+        if (-not (Get-Bars | Where-Object Path -eq $exe)) { Start-Bar }
+        if (Wait-Bar) { Say 'The bar that was there before runs again.'; return }
+    }
+    if (-not $needed) { return }
+    $rescue = @($here, $own | ForEach-Object { Join-Path $_ 'bring-taskbar-back.ps1' } | Where-Object { Test-Path -LiteralPath $_ })[0]
+    if ($rescue) { Invoke-Rescue $rescue | ForEach-Object { Say "$_" } }
 }
 
 # ---- what this folder has to hold
@@ -116,7 +211,9 @@ function Test-Laptop {
     if (-not [Environment]::Is64BitOperatingSystem -or @(Get-CimInstance Win32_Processor)[0].Architecture -ne 9) { Refuse 'this needs a 64 bit processor of Intel or AMD.' } else { Say '  64 bit processor: good' }
     $free = (New-Object IO.DriveInfo ($env:LOCALAPPDATA.Substring(0, 1))).AvailableFreeSpace
     $text = '{0:N1} GB free on {1}:' -f ($free / 1GB), $env:LOCALAPPDATA.Substring(0, 1)
-    if ($free -lt $needs) { Refuse ("$text, and this needs {0:N0} GB while it installs." -f ($needs / 1GB)) } else { Say "  ${text} good" }
+    # Of an update nearly everything is here already.
+    $least = if ($script:old -and (Test-Packages)) { 1GB } else { $needs }
+    if ($free -lt $least) { Refuse ("$text, and this needs {0:N0} GB while it installs." -f ($least / 1GB)) } else { Say "  ${text} good" }
     # Smart App Control of Windows blocks every program without a paid signature, and has no exception for one of them.
     $sac = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -ErrorAction SilentlyContinue).VerifiedAndReputablePolicyState
     if ($sac -eq 1) { Refuse 'Smart App Control is on. It blocks programs that are not signed, and this one is not. Please leave that protection on: this program is then not for this laptop.' }
@@ -168,6 +265,20 @@ function Test-Runtime {
 }
 function Get-Mark { (Get-FileHash -LiteralPath (Join-Path $here 'requirements.txt') -Algorithm SHA256).Hash }
 function Test-Packages { (Test-Path -LiteralPath $packages) -and (Has-Note "packages $(Get-Mark)") }
+# Whether they really load in the Python of the bar, the one for the voice too. The microphone stays closed.
+function Test-Loading {
+    $ErrorActionPreference = 'Continue'
+    & "$app\ears\python.exe" -X utf8 (Join-Path $here 'helper.py') check 2>&1 | Out-Null
+    $LASTEXITCODE -eq 0
+}
+# The speech models that are missing. Only an install from before can tell; $null means that nobody knows yet.
+function Get-MissingModels {
+    if (-not (Test-Packages) -or -not (Test-Path -LiteralPath "$app\ears\python.exe")) { return $null }
+    $ErrorActionPreference = 'Continue'
+    $l = @(& "$app\ears\python.exe" -X utf8 (Join-Path $here 'helper.py') look (Join-Path $here 'ears.py') 2>$null | Where-Object { $_ -match '^(base|small)$' })
+    if ($LASTEXITCODE -ne 0) { return $null }
+    , $l
+}
 
 function Test-Sound([string]$name) {
     $p = Join-Path "$app\wake" $name
@@ -229,7 +340,8 @@ function Install-Packages([string]$from) {
     Run-Tool 'Fetching the packages' "$from\python.exe" (Get-PipCall "$from\python.exe" $new)
     # First tried where they are, and only then put in the place of the ones from before.
     $python = Copy-Python $from $new
-    Run-Tool 'Loading the packages' $python @('-X', 'utf8', (Join-Path $here 'helper.py'), 'check')
+    try { Run-Tool 'Loading the packages' $python @('-X', 'utf8', (Join-Path $here 'helper.py'), 'check') }
+    catch { if (Test-Path -LiteralPath $packages) { $null = Copy-Python $from $packages }; throw }
     if (Test-Path -LiteralPath $packages) { Remove-Item -LiteralPath $packages -Recurse -Force }
     Move-Item -LiteralPath $new $packages
     $null = Copy-Python $from $packages
@@ -247,11 +359,22 @@ function Copy-Program($sums) {
         if ($f -like 'wake/*') { Add-Note $f }
     }
     # Two lines: where Python is, and where the files for the name are. A third one would be for a graphics card. Without
-    # it the processor reads what was said.
-    [IO.File]::WriteAllLines("$app\ears.txt", [string[]]@("$app\ears\python.exe", "$app\wake"))
+    # it the processor reads what was said. Whoever has added one keeps it.
+    $more = @(); if (Test-Path -LiteralPath "$app\ears.txt") { $more = @([IO.File]::ReadAllLines("$app\ears.txt") | Select-Object -Skip 2) }
+    [IO.File]::WriteAllLines("$app\ears.txt", [string[]](@("$app\ears\python.exe", "$app\wake") + $more))
 }
 # Whether an earlier run has written the settings, and they are still there. "Installed apps" can delete them and not the note.
 function Test-Settled { (Has-Note 'settings') -and (Test-Path -LiteralPath $config) }
+# Whether Gemini is on in the settings that are there, before anything is written.
+function Test-GeminiOn([string]$file) {
+    if (-not (Test-Path -LiteralPath $file)) { return $false }
+    $in = ''
+    foreach ($l in [IO.File]::ReadAllLines($file)) {
+        if ($l -match '^\s*\[\s*([^\]]+?)\s*\]') { $in = $Matches[1] }
+        elseif ($in -eq 'ai' -and $l -match '^\s*brain\s*=\s*(true|false)\b') { return $Matches[1] -eq 'true' }
+    }
+    $false
+}
 # It leaves Gemini off. Only the check at the end switches it on.
 function Write-Settings([string]$from, [string]$name, [bool]$first) {
     $say = @('-I', '-X', 'utf8', (Join-Path $here 'settings.py'), $config)
@@ -292,8 +415,11 @@ function Set-Gemini([string]$from, [string]$how) {
 function Test-Gemini([string]$from, [switch]$Again) {
     Say '  A few made-up sentences go to Google for this check. It can take some minutes.'
     $r = Get-CheckResult
+    # An install that is started again tries it again. Whoever has switched Gemini off after it had passed is left alone.
+    if (-not $Again -and $r -ne 0) { Add-Note 'gemini waits' }
     if ($r -eq 0) {
         Set-Gemini $from 'on'
+        Remove-Note 'gemini waits'
         Write-Host '  Every line is PASS: Gemini is switched on.' -ForegroundColor Green
     } elseif ($r -eq 1) {
         if ($Again) {
@@ -307,6 +433,7 @@ function Test-Gemini([string]$from, [switch]$Again) {
         Say '  The bar works without it. You can start "Check Gemini" in the extracted folder again later.'
     } else {
         if ($Again) { Write-Host '  It could not be tried (see above). Nothing was changed.' -ForegroundColor Yellow }
+        elseif ($script:on) { Write-Host '  Gemini was on before and is OFF now: this version could not be checked with it (see above). The bar works without it.' -ForegroundColor Yellow }
         else { Write-Host '  Gemini is not switched on: it could not be tried (see above). The bar works without it.' -ForegroundColor Yellow }
         Say '  Start "Check Gemini" in the extracted folder again later. Not signed in? Start "Install Hey Gemini" again first.'
     }
@@ -335,6 +462,36 @@ function Add-Shortcut([string]$name, [string]$target, [string]$say, [string]$ico
 # How to get out of it, in words that are true where it runs.
 function Get-WayOff { if ($script:icons -contains 'Hey Gemini on - off') { '"Hey Gemini on - off" on the Desktop' } else { 'right click on the bar, Quit' } }
 function Get-WayBack { if ($script:icons -contains 'Bring my taskbar back') { '"Bring my taskbar back" on the Desktop' } else { "`"Bring my taskbar back.cmd`" in $own" } }
+function Ask-Update([string[]]$downloads) {
+    Say ''
+    if ($script:old -eq $version) { Say "Version $version is here already. This puts it in place again." }
+    else { Say "You have version $($script:old). This makes version $version of it." }
+    Say ''
+    Say 'What stays: your settings, your name, to-dos, notes, reminders, what you told it to remember, and your Google login.'
+    Say ''
+    Say 'It will download:'
+    foreach ($d in $downloads) { Say "  - $d" }
+    if (-not $downloads) { Say '  nothing, everything is here already' }
+    Say ''
+    Say 'What happens now:'
+    Say '  - The bar closes for a minute or two and the taskbar of Windows is back in that time. Then the new bar starts.'
+    Say '  - If a step fails, the version you have now is put back.'
+    if ($script:want) { Say '  - At the end the check asks Gemini a few made-up sentences. Gemini is off until every line is PASS.' }
+    else { Say '  - Gemini is off in your settings and stays off. "Check Gemini" in this folder switches it on later.' }
+    if ($script:old -ne $version) {
+        Say ''
+        Say 'What is different for you in 1.1 (README.md and OUR-CHANGES.md say the rest):'
+        Say '  - The voice is a new one, unless you had chosen one yourself. What you TYPED is answered aloud too, so that answer'
+        Say '    also goes to the speech service of Microsoft. "Answer out loud" in the settings switches it off.'
+        Say '  - It can close programs, lock, sleep, restart and shut down. After "Hey Gemini" that waits for Enter or a click.'
+        Say '  - If you typed or clicked and ask about the weather or the sun, Gemini is told the town you chose and its weather. If'
+        Say '    a job failed, Gemini may be asked again, with what failed.'
+        Say '  - What did not work is listed in a file on your laptop. It is sent nowhere, and the settings can switch it off.'
+    }
+    if ($DryRun) { return }
+    Say ''
+    if ((Read-Host 'Type yes and press Enter to go on, or just press Enter to stop') -notmatch '^\s*(y|yes)\s*$') { Say 'Nothing was changed.'; exit 0 }
+}
 function Ask-Once([string[]]$downloads) {
     Say ''
     Say 'This installs Smooth Voice Helper: a bar that takes the place of the Windows taskbar and the Start menu, and that listens'
@@ -371,6 +528,14 @@ function Main {
     if ($DryRun) { Write-Host 'DRY RUN: it only looks. Nothing is changed, downloaded or started.' -ForegroundColor Yellow }
 
     Step 'Looking at this laptop'
+    $script:old = Get-Installed
+    if ($script:old) {
+        Say "  Version $($script:old) is here."
+        # A run that was cut off after the old version was kept: that one still tells whether Gemini was on.
+        $file = $config; if (Test-Path -LiteralPath "$kept\complete.txt") { $file = Join-Path $kept 'config.toml' }
+        $script:on = Test-GeminiOn $file
+        $script:want = $script:on -or (Has-Note 'gemini waits') -or -not (Test-Settled)
+    }
     Test-Laptop
     $python = Find-Python
     $agy = Find-Agy
@@ -387,16 +552,18 @@ function Main {
     if (-not $runtime) { $list += 'Microsoft Visual C++ runtime (about 25 MB), from Microsoft. Windows asks for an administrator for this one part. Your yes accepts its licence terms.' }
     if (-not $python) { $list += 'Python 3.12 (about 27 MB), from python.org, for you only. Your yes accepts its licence terms.' }
     if (-not (Test-Packages)) { $list += 'the packages for listening and speaking (about 85 MB), from pypi.org' }
-    $list += 'two speech models, "base" and "small" (about 635 MB), from huggingface.co, if they are not here yet'
+    $missing = Get-MissingModels
+    if ($null -eq $missing) { $list += 'two speech models, "base" and "small" (about 635 MB), from huggingface.co, if they are not here yet' }
+    elseif (@($missing).Count) { $list += "speech models ($(@($missing) -join ', ')), up to 635 MB, from huggingface.co" }
     if (@($sound.Keys | Where-Object { -not (Test-Sound $_) }).Count) { $list += 'two small files that listen for the name (about 2.5 MB), from github.com/dscripka/openWakeWord' }
     if (-not $agy) { $list += 'the Antigravity CLI of Google (about 335 MB), with the installer of Google, from antigravity.google' }
     if ((-not $runtime -or -not $python) -and -not $winget) {
         Refuse 'winget is missing, the installer of Windows. Get "App Installer" from the Microsoft Store, or install Python 3.12 (64 bit) from python.org yourself, and start this again.'
     }
-    Ask-Once $list
+    if ($script:old) { Ask-Update $list } else { Ask-Once $list }
     $name = ''
     if (-not $settled -and -not $DryRun) { $name = Read-Host 'What is your first name? The bar greets you with it' }
-    if (-not $DryRun) { Add-Note 'hey gemini' }
+    if (-not $DryRun) { Add-Note 'hey gemini'; if (-not $script:old) { Add-Note 'not finished' } }
 
     Step 'Python'
     if (-not $runtime) {
@@ -420,7 +587,12 @@ function Main {
     }
 
     Step 'The packages for listening and speaking'
-    if (Test-Packages) { Say '  They are here already.' }
+    $load = Test-Packages
+    if ($load -and -not $DryRun) {
+        $null = Copy-Python $python $packages
+        if (-not (Test-Loading)) { Say '  They are here, but they do not load. They are fetched again.'; $load = $false }
+    }
+    if ($load) { Say '  They are here already.' }
     else {
         Change "fetch 37 packages into $packages, each compared with its checksum" { Stop-Bar; Install-Packages $python }
         if ($DryRun -and (Test-Path -LiteralPath "$python\python.exe")) {
@@ -471,12 +643,14 @@ function Main {
     }
 
     Step 'The program and its settings'
+    if ($script:old) { Change "end the bar, and keep version $($script:old) in $kept until the new one runs" { Stop-Bar; Save-Old } }
     Change "copy the helpers and the files for the name to $app, and the remover to $own" {
         Stop-Bar
         Copy-Program $sums
         $null = Copy-Python $python $packages
     }
-    Change "write into ${config}: `"Hey Gemini`" on, answers out loud on, your first name, Gemini itself still off" { Write-Settings $python $name (-not $settled) }
+    if ($settled) { Change "write into ${config}: Gemini off until it is checked. Everything else in it stays" { Write-Settings $python '' $false } }
+    else { Change "write into ${config}: `"Hey Gemini`" on, answers out loud on, your first name, Gemini itself still off" { Write-Settings $python $name $true } }
 
     Step 'Starting it'
     if (-not $DryRun) {
@@ -494,34 +668,43 @@ function Main {
     Step 'Looking at the result'
     if ($DryRun) {
         Say '  would: look whether the bar runs'
+        if ($script:old) { Say '  would: put the old version back if it does not, else delete what was kept of it' }
         Step 'Checking Gemini'
-        Say '  would: run check-gemini.exe and, only if every line is PASS, switch Gemini on and start the bar again'
+        if (-not $script:want) { Say '  would: nothing. Gemini is off in the settings and stays off' }
+        else { Say '  would: run check-gemini.exe and, only if every line is PASS, switch Gemini on and start the bar again' }
         Say ''; Write-Host 'DRY RUN finished. Nothing was changed.' -ForegroundColor Yellow; return
     }
-    $n = 0
-    foreach ($i in 1..60) { $n = @(Get-Bars | Where-Object Path -eq $exe).Count; if ($n -ge 2) { break }; Start-Sleep -Milliseconds 500 }
-    if ($n -lt 2) { Stop-Here ('the bar did not start. If Windows showed a warning, it waits for your answer. The Windows taskbar comes back with ' + (Get-WayBack) + '.') }
+    if (-not (Wait-Bar)) { Stop-Here ('the bar did not start. If Windows showed a warning, it waits for your answer. The Windows taskbar comes back with ' + (Get-WayBack) + '.') }
     Say '  The bar is running.'
+    Remove-Kept
+    Set-Version
 
     Step 'Checking Gemini'
-    Test-Gemini $python
+    if (-not $script:want) { Say '  Gemini was off and stays off. "Check Gemini" in this folder checks it and switches it on.' }
+    else { Test-Gemini $python }
     Say ''
-    Write-Host 'DONE. Now say "Hey Gemini, open Spotify".' -ForegroundColor Green
+    if ($script:old) { Write-Host "DONE. This is version $version now." -ForegroundColor Green }
+    else { Write-Host 'DONE. Now say "Hey Gemini, open Spotify".' -ForegroundColor Green }
     Say "To switch it off: $(Get-WayOff). To remove it: `"Smooth Voice Helper`" in Installed apps, or `"Remove Hey Gemini`" in this folder."
 }
 
-if ($Load) { return }
-try { if ($CheckGemini) { Invoke-Check } else { Main }; exit 0 }
-catch {
-    Write-Host ''
-    if ($CheckGemini) {
-        Write-Host "STOPPED: $($_.Exception.Message)" -ForegroundColor Red
-        if ($script:was -and (Test-Path -LiteralPath $exe)) { Start-Bar }
-        exit 2
+function Invoke-Setup {
+    try { if ($CheckGemini) { Invoke-Check } else { Main }; exit 0 }
+    catch {
+        Write-Host ''
+        if ($CheckGemini) {
+            Write-Host "STOPPED: $($_.Exception.Message)" -ForegroundColor Red
+            if ($script:was -and (Test-Path -LiteralPath $exe) -and -not (Get-Bars | Where-Object Path -eq $exe)) { Start-Bar }
+            exit 2
+        }
+        Write-Host "STOPPED at step $($script:step) of 10: $($_.Exception.Message)" -ForegroundColor Red
+        if ($env:HEYGEMINI_TRACE) { Write-Host $_.ScriptStackTrace }
+        try { Undo-Update } catch { Write-Host "The way back did not work either: $($_.Exception.Message) If the taskbar is missing: `"Bring my taskbar back`" in this folder." -ForegroundColor Red }
+        if ($script:old) { Say 'Your settings, to-dos and notes were not lost. Start the installer again when the reason above is gone.' }
+        else { Say 'Nothing is broken. What was done so far stays, and the installer goes on from there when you start it again.' }
+        exit 1
     }
-    Write-Host "STOPPED at step $($script:step) of 10: $($_.Exception.Message)" -ForegroundColor Red
-    if ($env:HEYGEMINI_TRACE) { Write-Host $_.ScriptStackTrace }
-    if ($script:was -and (Test-Path -LiteralPath $exe)) { Start-Bar; Say 'The bar that was there before was started again.' }
-    Say 'Nothing is broken. What was done so far stays, and the installer goes on from there when you start it again.'
-    exit 1
 }
+
+if ($Load) { return }
+Invoke-Setup

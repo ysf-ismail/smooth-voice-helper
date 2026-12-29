@@ -13,6 +13,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+/// Windows says that a game has the whole screen to itself, or that he is giving a presentation. Its plain "busy" is not
+/// asked: our own window over a screen may count for that, and what else is full screen is seen by the windows.
+pub fn presenting() -> bool {
+    unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| [QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE].contains(&s))
+}
 pub fn hwnd(h: isize) -> HWND {
     HWND(h as _)
 }
@@ -227,7 +232,7 @@ pub fn open(target: &str) -> bool {
 /// is not there, leaves it to Windows.
 pub fn open_web(url: &str, browser: &str) -> bool {
     let Some(url) = page(url) else { return false };
-    if let Some(exe) = chosen(&browsers(), browser).filter(|e| std::path::Path::new(e).is_file()) {
+    if let Some(exe) = self::browser(browser) {
         // Without a shell in between, so the address is one word whatever is in it.
         if std::process::Command::new(exe).arg(&url).spawn().is_ok() {
             return true;
@@ -240,6 +245,10 @@ fn page(url: &str) -> Option<String> {
     let url = url.trim();
     let web = ["http://", "https://"].iter().any(|s| url.get(..s.len()).is_some_and(|u| u.eq_ignore_ascii_case(s)) && url.len() > s.len());
     (web && !url.chars().any(char::is_control)).then(|| url.replace(' ', "%20").replace('"', "%22"))
+}
+/// The program of this browser, if it is there.
+fn browser(name: &str) -> Option<String> {
+    chosen(&browsers(), name).filter(|e| std::path::Path::new(e).is_file())
 }
 /// The browsers there are, as Windows lists them for its own settings: the name, and what starts it.
 fn browsers() -> Vec<(String, String)> {

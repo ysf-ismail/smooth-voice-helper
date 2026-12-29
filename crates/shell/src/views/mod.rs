@@ -68,6 +68,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Menu(m) => menu::question(st, m).unwrap_or_else(|| tr("Menu").into()),
         What::Tip(t) => t.clone(),
         What::Island(i) | What::Widget(i) => settings::island_name(*i).into(),
+        What::Line => settings::island_name(smooth_core::config::Island::Pill).into(),
     }
 }
 
@@ -76,7 +77,8 @@ pub fn topics(w: &What) -> u32 {
     use topic::*;
     match w {
         // The chats of Claude too: it can take on another colour when one of them waits.
-        What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS | CLAUDE,
+        // The last two for the orb: what is heard, thought about and asked.
+        What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS | CLAUDE | SEARCH | VIEW,
         What::Island(I::Status) => CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY | KEYBOARD,
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
         What::Island(I::Memory | I::Cpu | I::Disk | I::Network) => STATS,
@@ -101,6 +103,7 @@ pub fn topics(w: &What) -> u32 {
         What::Windows(_) | What::Carried(_) => APPS | ICONS,
         What::Menu(_) => VIEW,
         What::Tip(_) => 0,
+        What::Line => PILL | CLOCK,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,
     }
 }
@@ -146,7 +149,7 @@ pub fn key(st: &State, w: &What) -> Key {
                 Pill::Work => st.job().map_or(String::new(), |j| format!("w{}{}", j.id, j.answer.is_some())),
                 Pill::Mic => format!("mic{}", st.cfg.search.wake),
                 p => format!("{p:?}"),
-            },
+            } + &if crate::layout::high(st) { format!(" {:?}", crate::orb::state(st)) } else { String::new() },
             String::new(),
         ),
         What::Island(i) => (format!("{i:?}"), String::new()),
@@ -165,6 +168,7 @@ pub fn key(st: &State, w: &What) -> Key {
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
         What::Island(i) => bar::size(st, sh, ctx, *i),
+        What::Line => crate::overlay::LINE,
         What::Home => home::size(st, ctx),
         What::Start => start::size(st, ctx),
         What::Ask => ask::size(st, ctx),
@@ -196,7 +200,7 @@ fn swatch(t: &str) -> Option<smooth_core::color::Color> {
 pub fn radius(w: &What, h: f32) -> f32 {
     match w {
         What::Island(smooth_core::config::Island::Desktop) => bar::CORNER / 2.0,
-        What::Island(_) => h / 2.0,
+        What::Island(_) | What::Line => (h / 2.0).min(bar::ROUND),
         What::Menu(_) => 18.0,
         What::Carried(_) => 15.0,
         What::Tip(_) => 11.0,
@@ -208,6 +212,7 @@ pub fn radius(w: &What, h: f32) -> f32 {
 pub fn draw(ui: &mut Ui, w: &What) {
     match w {
         What::Island(i) => bar::draw(ui, *i),
+        What::Line => bar::line(ui),
         What::Home => home::draw(ui),
         What::Start => start::draw(ui),
         What::Ask => ask::draw(ui),

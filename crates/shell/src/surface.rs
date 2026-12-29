@@ -5,9 +5,10 @@ use crate::state::{Field, State, What};
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
-use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Glow, Lens, Marquee, Pulse, Reveal, Wave};
+use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Glow, Lens, Marquee, Pulse, Reel, Reveal, Wave};
 use smooth_compose::play;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
+use smooth_core::orb::Orb;
 use smooth_core::color::Color;
 use smooth_core::config::Edge;
 use smooth_core::{rect, Rect};
@@ -235,6 +236,8 @@ pub struct Page {
     focus: Option<Frame>,
     caret: Option<Caret>,
     wave: Option<(Rect, Color, Wave)>,
+    /// Where, what, in which colour, whether it stands still, and its pictures.
+    orb: Option<(Rect, Orb, Color, bool, Reel)>,
     glow: Option<(Rect, Color, Glow)>,
     pulses: Vec<(String, Rect, Color, Pulse)>,
     marquee: Option<(Rect, String, Marquee)>,
@@ -272,6 +275,7 @@ impl Page {
             focus: None,
             caret: None,
             wave: None,
+            orb: None,
             glow: None,
             pulses: vec![],
             marquee: None,
@@ -429,6 +433,33 @@ impl Page {
             None => {
                 if let Some(w) = self.wave.take() {
                     self.drop_part(&w.2.visual);
+                }
+            }
+        }
+        let calm = crate::orb::calm(cx.st, cx.motion.reduced);
+        match self.out.orb.map(|(r, o, c)| (crate::orb::square(px(r, k)), o, c)) {
+            Some((r, o, c)) => match &mut self.orb {
+                Some((at, was, col, still, reel)) if (at.w, at.h, *was, *col, *still) == (r.w, r.h, o, c, calm) => {
+                    if *at != r {
+                        *at = r;
+                        reel.place(r)?;
+                    }
+                }
+                _ => {
+                    if let Some(old) = self.orb.take() {
+                        self.drop_part(&old.4.visual);
+                    }
+                    if let Some(sheet) = crate::orb::pictures(o, c) {
+                        let play = smooth_core::orb::moves(o, calm).map(|p| (p.fps, p.times));
+                        let reel = Reel::new(cx.gfx, r, &sheet, smooth_core::orb::FRAMES, smooth_core::orb::COLS, smooth_core::orb::still(o), play)?;
+                        kids.InsertAtTop(&reel.visual)?;
+                        self.orb = Some((r, o, c, calm, reel));
+                    }
+                }
+            },
+            None => {
+                if let Some(old) = self.orb.take() {
+                    self.drop_part(&old.4.visual);
                 }
             }
         }
@@ -703,6 +734,12 @@ impl Page {
             let _ = w.2.set(v, time);
         }
     }
+    /// The orb that is hearing somebody follows his voice.
+    pub fn voice(&self, v: &[f32; 5]) {
+        if let Some((.., Orb::Hear, _, false, reel)) = &self.orb {
+            let _ = reel.swell(v.iter().fold(0.0, |a: f32, b| a.max(*b)));
+        }
+    }
     pub fn has_wave(&self) -> bool {
         self.wave.is_some()
     }
@@ -846,6 +883,21 @@ impl Page {
         }
     }
 
+    /// The orb goes from its place on this page to the one on the next, and the next one's comes along from here: while the
+    /// pages cross over, one of the two is always sharp and both are at the same place. `small`: how large it is where there
+    /// was none, at the upper edge.
+    fn hand_over(&self, next: &Page, small: Rect, on: Option<Spring>) -> Result<()> {
+        // Both pages hang from the middle of the upper edge of the glass.
+        let seen = |p: &Page| p.orb.as_ref().map_or(small.offset(-small.w / 2.0, 0.0), |o| o.0.offset(-p.size.w / 2.0, 0.0));
+        let (from, to) = (seen(self), seen(next));
+        for p in [self, next] {
+            if let Some((own, .., reel)) = &p.orb {
+                let dx = p.size.w / 2.0;
+                reel.travel(*own, from.offset(dx, 0.0), to.offset(dx, 0.0), on)?;
+            }
+        }
+        Ok(())
+    }
     fn leave(&self, time: Duration) -> Result<()> {
         fade(&self.root, None, 0.0, time, Duration::ZERO)?;
         fade(&self.above, None, 0.0, time, Duration::ZERO)
@@ -879,7 +931,7 @@ impl Page {
 fn way(cx: &Cx, w: &What) -> Option<bool> {
     match w {
         What::Start | What::Clips | What::Settings(_) | What::Welcome(_) => Some(false),
-        What::Home | What::Ask | What::Quick(_) | What::Widget(_) | What::Weather | What::Update => Some(cx.st.cfg.bar.edge == Edge::Bottom),
+        What::Home | What::Ask | What::Quick(_) | What::Widget(_) | What::Weather | What::Update => Some(cx.st.cfg.bar.edge == Edge::Bottom && !(crate::overlay::belongs_to(w) == Some(smooth_core::config::Island::Pill) && crate::layout::pill_on_top(cx.st, cx.ctx.monitor))),
         _ => None,
     }
 }
@@ -934,6 +986,20 @@ impl Surface {
     fn shape(&self, cx: &Cx, r: Rect) -> Shape {
         Shape { rect: px(r, cx.scale), radius: views::radius(&self.what, r.h) * cx.scale }
     }
+    /// Whether this is the pill at the top growing under the pointer, or shrinking again.
+    pub fn swells(&self, cx: &Cx, what: &What, r: Rect) -> bool {
+        let pill = |w: &What| matches!(w, What::Line | What::Island(smooth_core::config::Island::Pill));
+        let large = look::of(cx.st).pill + 0.5;
+        pill(&self.what) && pill(what) && r.h != self.rect.h && r.h.max(self.rect.h) > large && crate::layout::pill_on_top(cx.st, cx.ctx.monitor)
+    }
+    /// The spring for that. Growing swings a little, going back does not.
+    pub fn swell(&self, motion: Motion, r: Rect) -> Option<Spring> {
+        if r.h > self.rect.h {
+            motion.panel()
+        } else {
+            motion.retreat()
+        }
+    }
     /// Show `what` at `r`. Paints only when `dirty` touches what is shown.
     pub fn update(&mut self, cx: &Cx, what: &What, r: Rect, dirty: u32, spring: Option<Spring>) -> Result<()> {
         let key = views::key(cx.st, what);
@@ -942,6 +1008,10 @@ impl Surface {
         // Inside a panel nothing has to make an entrance.
         let come = way(cx, what).filter(|_| std::mem::discriminant(&self.what) != std::mem::discriminant(what)).map(|up| (up, cx.motion.reveal_after()));
         if change == views::Change::InPlace && other && !views::flows(&self.what, what) {
+            change = views::Change::Page;
+        }
+        let swells = self.swells(cx, what, r);
+        if swells {
             change = views::Change::Page;
         }
         let row = matches!((&self.what, what), (What::Island(_), What::Island(_)));
@@ -987,6 +1057,9 @@ impl Surface {
                 }
             }
             let was = std::mem::replace(&mut self.page, next);
+            if swells {
+                was.hand_over(&self.page, px(rect(0.0, 0.0, 38.0, 38.0), cx.scale), self.swell(cx.motion, r))?;
+            }
             was.leave(out)?;
             self.old.push((was, Instant::now() + out));
         } else if sized || other || dirty & views::topics(what) != 0 {

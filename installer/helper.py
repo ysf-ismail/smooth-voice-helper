@@ -41,7 +41,8 @@ def there(name):
     """The folder of the model, if ears.py would find it: it looks for the state called "main" and never goes online."""
     from huggingface_hub import snapshot_download
     try:
-        d = snapshot_download(MODELS[name][0], local_files_only=True)
+        # Only for these files: a page of the model has others too, and without the list it says that something is missing.
+        d = snapshot_download(MODELS[name][0], local_files_only=True, allow_patterns=list(MODELS[name][2]))
     except Exception:
         return None
     return d if all(os.path.isfile(os.path.join(d, f)) for f in MODELS[name][2]) else None

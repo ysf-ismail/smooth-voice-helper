@@ -1,7 +1,7 @@
 //! Small things that move on top of painted content. The compositor runs all of them; once
 //! started they cost the program nothing. Sizes are physical pixels.
 use crate::gfx::{Gfx, Layer};
-use crate::glass::{fade, go, put, span, ui_color};
+use crate::glass::{fade, go, put, scale, span, ui_color};
 use crate::painter::TextStyle;
 use smooth_motion::Spring;
 use smooth_shapes::color::Color;
@@ -34,6 +34,78 @@ pub fn glide(v: &impl Interface, x: f32, y: f32, on: Option<Spring>) -> Result<(
             put(&v, h!("Offset.Y"), y)
         }
     }
+}
+
+// For the bigger looks. The compositor does all of it, and it ends when the window it is in is destroyed.
+
+/// Carry something from one place to another, at an even pace, again and again.
+pub fn travel(v: &impl Interface, from: (f32, f32), to: (f32, f32), time: Duration) -> Result<()> {
+    let v: Visual = v.cast()?;
+    let c = v.Compositor()?;
+    let (a, even) = (c.CreateVector3KeyFrameAnimation()?, c.CreateLinearEasingFunction()?);
+    a.InsertKeyFrameWithEasingFunction(0.0, v3(from.0, from.1), &even)?;
+    a.InsertKeyFrameWithEasingFunction(1.0, v3(to.0, to.1), &even)?;
+    a.SetDuration(span(time))?;
+    a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+    v.StartAnimation(h!("Offset"), &a)
+}
+/// Turn about a point, for ever.
+pub fn spin(v: &impl Interface, centre: (f32, f32), time: Duration) -> Result<()> {
+    let v: Visual = v.cast()?;
+    v.SetCenterPoint(v3(centre.0, centre.1))?;
+    let c = v.Compositor()?;
+    let (a, even) = (c.CreateScalarKeyFrameAnimation()?, c.CreateLinearEasingFunction()?);
+    a.InsertKeyFrameWithEasingFunction(0.0, 0.0, &even)?;
+    a.InsertKeyFrameWithEasingFunction(1.0, 360.0, &even)?;
+    a.SetDuration(span(time))?;
+    a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+    v.StartAnimation(h!("RotationAngleInDegrees"), &a)
+}
+/// Grow once about a point, slowly, and stay.
+pub fn draw_near(v: &impl Interface, centre: (f32, f32), from: f32, to: f32, time: Duration) -> Result<()> {
+    let v: Visual = v.cast()?;
+    v.SetCenterPoint(v3(centre.0, centre.1))?;
+    let c = v.Compositor()?;
+    let (a, even) = (c.CreateVector3KeyFrameAnimation()?, c.CreateLinearEasingFunction()?);
+    a.InsertKeyFrameWithEasingFunction(0.0, Vector3 { X: from, Y: from, Z: 1.0 }, &even)?;
+    a.InsertKeyFrameWithEasingFunction(1.0, Vector3 { X: to, Y: to, Z: 1.0 }, &even)?;
+    a.SetDuration(span(time))?;
+    v.StartAnimation(h!("Scale"), &a)
+}
+/// Keep only what lies inside a rounded box.
+pub fn round_clip(v: &impl Interface, r: Rect, radius: f32) -> Result<()> {
+    let v: Visual = v.cast()?;
+    let c = v.Compositor()?;
+    let g = c.CreateRoundedRectangleGeometry()?;
+    g.SetOffset(v2(r.x, r.y))?;
+    g.SetSize(v2(r.w, r.h))?;
+    g.SetCornerRadius(v2(radius, radius))?;
+    v.SetClip(&c.CreateGeometricClipWithGeometry(&g)?)
+}
+/// Keep only what lies inside a circle.
+pub fn disc_clip(v: &impl Interface, x: f32, y: f32, radius: f32) -> Result<()> {
+    let v: Visual = v.cast()?;
+    let c = v.Compositor()?;
+    let g = c.CreateEllipseGeometry()?;
+    g.SetCenter(v2(x, y))?;
+    g.SetRadius(v2(radius, radius))?;
+    v.SetClip(&c.CreateGeometricClipWithGeometry(&g)?)
+}
+/// One colour, without a surface to paint: it costs nothing however large it is.
+pub fn flat(c: &Compositor, r: Rect, col: Color) -> Result<SpriteVisual> {
+    let v = c.CreateSpriteVisual()?;
+    v.SetBrush(&c.CreateColorBrushWithColor(ui_color(col))?)?;
+    v.SetSize(v2(r.w, r.h))?;
+    v.SetOffset(v3(r.x, r.y))?;
+    Ok(v)
+}
+/// A round light that fades to nothing at its edge.
+pub fn soft(c: &Compositor, r: Rect, col: Color) -> Result<SpriteVisual> {
+    let v = c.CreateSpriteVisual()?;
+    v.SetBrush(&crate::play::light(c, col)?)?;
+    v.SetSize(v2(r.w, r.h))?;
+    v.SetOffset(v3(r.x, r.y))?;
+    Ok(v)
 }
 
 /// A rounded outline or highlight that glides from place to place.
@@ -172,6 +244,89 @@ impl Wave {
             self.props.StartAnimation(n, &a)?;
         }
         Ok(())
+    }
+}
+
+/// Pictures that lie beside and below each other in one, shown one after another. The compositor steps from one to the
+/// next, so no timer of ours runs; with nothing to play it is one still picture.
+pub struct Reel {
+    /// Its place, and its size while it travels.
+    pub visual: ContainerVisual,
+    /// The window onto the sheet. It is what a voice makes larger.
+    pane: ContainerVisual,
+    _sheet: Layer,
+    _clock: Option<CompositionPropertySet>,
+}
+impl Reel {
+    /// `r`: where one picture is shown. `count` pictures, `cols` beside each other. `at`: the one that stands there while
+    /// nothing moves. `play`: so many a second, and how often; `None` for the second: for as long as it is there.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(gfx: &Rc<Gfx>, r: Rect, sheet: &crate::Bitmap, count: u32, cols: u32, at: u32, play: Option<(u32, Option<u32>)>) -> Result<Reel> {
+        let c = &gfx.compositor;
+        let (visual, pane) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
+        for v in [&visual, &pane] {
+            v.SetSize(v2(r.w, r.h))?;
+            v.SetCenterPoint(v3(r.w / 2.0, r.h / 2.0))?;
+        }
+        pane.SetClip(&c.CreateInsetClip()?)?;
+        visual.Children()?.InsertAtTop(&pane)?;
+        let layer = gfx.layer()?;
+        let (w, h) = (r.w * cols as f32, r.h * count.div_ceil(cols) as f32);
+        layer.paint(w, h, 1.0, |p| p.image(sheet, p.area(), 0.0, 1.0))?;
+        pane.Children()?.InsertAtTop(&layer.visual)?;
+        let place = |n: u32| v3(-((n % cols) as f32) * r.w, -((n / cols) as f32) * r.h);
+        let mut clock = None;
+        match play {
+            None => layer.visual.SetOffset(place(at))?,
+            Some((fps, times)) => {
+                // A clock counts the pictures, and the place is worked out from its whole number only: the sheet can
+                // never stand between two pictures. Moved by key frames of its own it slid from one to the next, and
+                // that looked like a still picture going from side to side.
+                let props = c.CreatePropertySet()?;
+                props.InsertScalar(h!("n"), 0.0)?;
+                let e = c.CreateExpressionAnimationWithExpression(h!("Vector3(-Mod(Min(Floor(p.n), last), cols) * w, -Floor(Min(Floor(p.n), last) / cols) * h, 0)"))?;
+                e.SetReferenceParameter(h!("p"), &props)?;
+                for (name, v) in [(h!("last"), (count - 1) as f32), (h!("cols"), cols as f32), (h!("w"), r.w), (h!("h"), r.h)] {
+                    e.SetScalarParameter(name, v)?;
+                }
+                layer.visual.StartAnimation(h!("Offset"), &e)?;
+                let a = c.CreateScalarKeyFrameAnimation()?;
+                let even = c.CreateLinearEasingFunction()?;
+                a.InsertKeyFrameWithEasingFunction(0.0, 0.0, &even)?;
+                a.InsertKeyFrameWithEasingFunction(1.0, count as f32, &even)?;
+                a.SetDuration(span(Duration::from_millis(u64::from(count) * 1000 / u64::from(fps.max(1)))))?;
+                match times {
+                    Some(n) => a.SetIterationCount(n as i32)?,
+                    None => a.SetIterationBehavior(AnimationIterationBehavior::Forever)?,
+                }
+                props.StartAnimation(h!("n"), &a)?;
+                clock = Some(props);
+            }
+        }
+        let reel = Reel { visual, pane, _sheet: layer, _clock: clock };
+        reel.place(r)?;
+        Ok(reel)
+    }
+    pub fn place(&self, r: Rect) -> Result<()> {
+        glide(&self.visual, r.x, r.y, None)
+    }
+    /// Go from one place and size to another on a spring. `own`: the place it was made for. Without a spring it stays there.
+    pub fn travel(&self, own: Rect, from: Rect, to: Rect, on: Option<Spring>) -> Result<()> {
+        if on.is_none() || own.w <= 0.0 {
+            return Ok(());
+        }
+        // It is scaled around its middle.
+        let at = |r: Rect| (r.cx() - own.w / 2.0, r.cy() - own.h / 2.0);
+        let ((x0, y0), (x1, y1)) = (at(from), at(to));
+        go(&self.visual, h!("Offset.X"), Some(x0), x1, on, Duration::ZERO)?;
+        go(&self.visual, h!("Offset.Y"), Some(y0), y1, on, Duration::ZERO)?;
+        scale(&self.visual, Some(from.w / own.w), to.w / own.w, on, Duration::ZERO)
+    }
+    /// A voice, from 0 to 1: a little larger and brighter with it, by six in a hundred at most.
+    pub fn swell(&self, loud: f32) -> Result<()> {
+        let l = loud.clamp(0.0, 1.0);
+        self.pane.SetScale(v3(1.0 + 0.06 * l, 1.0 + 0.06 * l))?;
+        self.pane.SetOpacity(0.86 + 0.14 * l)
     }
 }
 

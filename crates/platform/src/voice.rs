@@ -175,19 +175,31 @@ pub fn can_wake() -> bool {
 pub fn listen(names: Vec<String>, post: Post<(u32, Heard)>) -> u32 {
     begin(None, names, post)
 }
+/// Without the wake word, and still only for his voice: for his yes, and for what he says after a reply.
+pub fn listen_his(names: Vec<String>, post: Post<(u32, Heard)>) -> u32 {
+    HIS.store(true, SeqCst);
+    begin(None, names, post)
+}
 /// The same with the sound of a file, for checks.
 pub fn listen_to(file: &str, names: Vec<String>, post: Post<(u32, Heard)>) -> u32 {
     begin(Some(file.into()), names, post)
 }
+static HIS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn begin(file: Option<String>, names: Vec<String>, post: Post<(u32, Heard)>) -> u32 {
     stop();
+    let his = HIS.swap(false, SeqCst);
     let me = TURN.fetch_add(1, SeqCst) + 1;
     thread("voice", move || {
-        let free = free().is_some_and(|f| ask(me, Some(&f), file.as_deref(), &names, &post).unwrap_or(false));
+        let free = free().is_some_and(|f| ask(me, Some(&f), file.as_deref(), his, &names, &post).unwrap_or(false));
+        // The voice of Windows cannot tell who speaks, so it does not take over here.
+        if !free && his {
+            post((me, Heard::End(Why::Engine)));
+            return end(me);
+        }
         if !free {
             post((me, Heard::Names));
         }
-        if !free && !ask(me, None, file.as_deref(), &names, &post).unwrap_or(false) {
+        if !free && !ask(me, None, file.as_deref(), false, &names, &post).unwrap_or(false) {
             // It went without a last word, or was never there.
             post((me, Heard::End(Why::Engine)));
         }
@@ -261,11 +273,14 @@ fn start(mut c: Command) -> std::io::Result<(Child, ChildStdin, ChildStdout)> {
 }
 /// Whether it was heard out to the end, or nobody wants to know any more. The free ears may say that they cannot: that is
 /// not told to anybody, because somebody else is asked then.
-fn ask(me: u32, free: Option<&Free>, file: Option<&str>, names: &[String], post: &Post<(u32, Heard)>) -> std::io::Result<bool> {
+fn ask(me: u32, free: Option<&Free>, file: Option<&str>, his: bool, names: &[String], post: &Post<(u32, Heard)>) -> std::io::Result<bool> {
     let c = match free {
         Some(f) => {
             let mut c = f.command();
             c.args(file.iter().flat_map(|f| ["--file", f]));
+            if let Some(folder) = f.wake.as_ref().filter(|_| his) {
+                c.arg("--whose").arg(folder);
+            }
             c
         }
         None => {
@@ -430,7 +445,7 @@ fn watched(watch: u32, file: Option<&str>, names: &[String], post: &Post<(u32, H
         if !heard {
             end(me);
             post((me, Heard::Names));
-            if !ask(me, None, file, names, post).unwrap_or(false) {
+            if !ask(me, None, file, false, names, post).unwrap_or(false) {
                 post((me, Heard::End(Why::Engine)));
             }
         }

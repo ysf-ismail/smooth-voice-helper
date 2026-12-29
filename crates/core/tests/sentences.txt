@@ -137,26 +137,26 @@ N | dont remind me |
 N | متشغلش حاجة |
 N | ماتفتحش كروم |
 N | متعليش الصوت |
-N | lock my laptop |
-N | shut down the computer |
-N | restart the laptop |
-N | stop the song and shut down |
+A | lock my laptop | Lock
+A | shut down the computer | ShutDown
+A | restart the laptop | Restart
+A | stop the song and shut down | Pause; ShutDown
 N | volume 30 and lock |
 N | delete everything on my desktop |
 N | send a message to ahmed |
 N | send ahmed the file and play drake |
 N | buy me a new phone |
 N | sign out |
-N | turn off the wifi |
-N | turn off bluetooth |
-N | close chrome |
+A | turn off the wifi | Off Wifi
+A | turn off bluetooth | Off Bluetooth
+A | close chrome | Close "chrome"
 N | close the door |
-N | اقفل الجهاز |
-N | اقفل كروم |
-N | اطفي اللابتوب |
+A | اقفل الجهاز | ShutDown
+A | اقفل كروم | Close "كروم"
+A | اطفي اللابتوب | ShutDown
 N | ابعت رسالة لأحمد |
 N | امسح كل حاجة |
-N | اقفل الواي فاي |
+A | اقفل الواي فاي | Off Wifi
 N | open youtube and play it |
 N | play drake then pause after 10 minutes |
 N | open chrome and fly to the moon |
@@ -436,3 +436,10 @@ N | حط الموبايل على الشاحن |
 N | الماتش الساعة كام |
 N | اوعى تفتح كروم |
 N | مش عايز اسمع حاجة |
+N | lock the door |
+N | turn off the lights |
+N | افتكرت الباب مقفول |
+N | the laptop went to sleep |
+N | i need some sleep |
+N | the shop will close soon |
+N | قفلة الفيلم حلوة |

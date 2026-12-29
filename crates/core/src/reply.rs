@@ -1,5 +1,5 @@
-//! What comes back from Claude, read by our own rules. Nothing in here does anything, and one thing that is not on the list
-//! drops all of it.
+//! What comes back from Claude, read by our own rules. Nothing in here does anything. A job that is not on the list, or
+//! filled in wrongly, is left out and written down in `missed`; what is broken as a whole drops all of it.
 use crate::ask::takes_away;
 use crate::brain::{self, clean, cut};
 use crate::date::{Date, DAY};
@@ -23,7 +23,14 @@ pub struct Answer {
     pub tell: Option<(String, String)>,
     /// One sentence to remember. `brain::keeps` has let it through already.
     pub keep: Option<String>,
+    /// The jobs that were left out: which, and why, in our own words only. Never anything the model wrote.
+    pub missed: Vec<String>,
 }
+/// The words a job may be called by, so that `missed` can name it without repeating what the model wrote.
+const KNOWN: [&str; 25] = [
+    "open", "play", "music", "volume", "mute", "brightness", "wifi", "bluetooth", "timer", "remind", "todo", "search", "settings", "shot", "front", "minimize", "maximize", "half", "beside", "desktop", "close", "lock", "sleep",
+    "restart", "shutdown",
+];
 
 /// An answer of the quick half is at most 1,000 tokens long.
 const WHOLE: usize = 16 * 1024;
@@ -54,8 +61,14 @@ pub fn read(text: &str, now: i64) -> Read<Answer> {
         if jobs.len() > JOBS {
             return Err("too many jobs");
         }
-        for j in jobs {
-            a.deeds.push(job(j.as_object().ok_or("a job is no object")?, now)?);
+        for (i, j) in jobs.iter().enumerate() {
+            match j.as_object().ok_or("a job is no object").and_then(|f| job(f, now)) {
+                Ok(d) => a.deeds.push(d),
+                Err(why) => {
+                    let called = j.get("do").and_then(Value::as_str).and_then(|d| KNOWN.iter().find(|k| **k == d));
+                    a.missed.push(format!("{}: {why}", called.map_or_else(|| format!("part {}", i + 1), |k| k.to_string())));
+                }
+            }
         }
     }
     let words = |k: &'static str| match v.get(k) {
@@ -97,7 +110,13 @@ pub fn read(text: &str, now: i64) -> Read<Answer> {
 fn bare(text: &str) -> &str {
     let t = text.trim();
     let inside = t.strip_prefix("```").and_then(|t| t.strip_suffix("```")).map(|t| t.strip_prefix("json").unwrap_or(t));
-    inside.unwrap_or(t).trim()
+    let t = inside.unwrap_or(t).trim();
+    // Sometimes it says a word around the object. One object that has a line to itself counts, if there is no other bracket.
+    let mut with = t.lines().filter(|l| l.contains(['{', '}', '[', ']']));
+    match (with.next().map(str::trim), with.next()) {
+        (Some(l), None) if l.starts_with('{') && l.ends_with('}') => l,
+        _ => t,
+    }
 }
 /// Exactly these fields beside the word for the job, and all of them.
 fn only(f: &Fields, names: &[&str]) -> Read<()> {
@@ -140,6 +159,9 @@ fn is_true(f: &Fields, k: &str) -> Read<()> {
         Some(Value::Bool(false)) => Err("switching off is not on the list"),
         _ => Err("a wrong type"),
     }
+}
+fn yes_or_no(f: &Fields, k: &str) -> Read<bool> {
+    f.get(k).and_then(Value::as_bool).ok_or("a wrong type")
 }
 /// Not empty, and neither an address nor a path in it.
 fn text_of(f: &Fields, k: &str, most: usize) -> Read<String> {
@@ -236,26 +258,58 @@ fn job(f: &Fields, now: i64) -> Read<Deed> {
         },
         "mute" => {
             only(f, &["on"])?;
-            Deed::Mute(f.get("on").and_then(Value::as_bool).ok_or("a wrong type")?)
+            Deed::Mute(yes_or_no(f, "on")?)
         }
         "brightness" => match either(f, "to", "by")? {
             // A black screen cannot be read.
             "to" => Deed::Bright(number(f, "to", 0, 100)?.max(10) as u8),
             _ => Deed::Brighter(by()?),
         },
-        "wifi" => {
+        word @ ("wifi" | "bluetooth") => {
             only(f, &["on"])?;
-            is_true(f, "on")?;
-            Deed::On(Radio::Wifi)
-        }
-        "bluetooth" => {
-            only(f, &["on"])?;
-            is_true(f, "on")?;
-            Deed::On(Radio::Bluetooth)
+            let radio = if word == "wifi" { Radio::Wifi } else { Radio::Bluetooth };
+            if yes_or_no(f, "on")? {
+                Deed::On(radio)
+            } else {
+                Deed::Off(radio)
+            }
         }
         "timer" => {
-            only(f, &["seconds"])?;
-            Deed::Timer(number(f, "seconds", 1, DAY)?)
+            if f.contains_key("what") {
+                only(f, &["what"])?;
+                match self::word(f, "what")? {
+                    "stop" => Deed::TimerStop,
+                    "pause" => Deed::TimerPause(true),
+                    "resume" => Deed::TimerPause(false),
+                    _ => return Err("an unknown word"),
+                }
+            } else if f.contains_key("more") {
+                only(f, &["more"])?;
+                Deed::MoreTime(number(f, "more", 1, DAY)?)
+            } else {
+                only(f, &["seconds"])?;
+                Deed::Timer(number(f, "seconds", 1, DAY)?)
+            }
+        }
+        "close" => {
+            only(f, &["name"])?;
+            Deed::Close(name_of(f, "name")?)
+        }
+        "lock" => {
+            only(f, &[])?;
+            Deed::Lock
+        }
+        "sleep" => {
+            only(f, &[])?;
+            Deed::Sleep
+        }
+        "restart" => {
+            only(f, &[])?;
+            Deed::Restart
+        }
+        "shutdown" => {
+            only(f, &[])?;
+            Deed::ShutDown
         }
         "remind" => {
             let when = if f.contains_key("at") {
@@ -362,11 +416,13 @@ mod tests {
     fn why(t: &str) -> &'static str {
         read(t, now()).expect_err(t)
     }
-    fn one(job: &str) -> Read<Deed> {
-        read(&format!(r#"{{"jobs":[{job}]}}"#), now()).map(|mut a| {
-            assert!(a.deeds.len() == 1 && a.say.is_none() && a.work.is_none());
-            a.deeds.remove(0)
-        })
+    fn one(job: &str) -> Result<Deed, String> {
+        let mut a = read(&format!(r#"{{"jobs":[{job}]}}"#), now())?;
+        if let Some(m) = a.missed.first() {
+            return Err(m.split_once(": ").map_or("", |m| m.1).into());
+        }
+        assert!(a.deeds.len() == 1 && a.say.is_none() && a.work.is_none());
+        Ok(a.deeds.remove(0))
     }
 
     #[test]
@@ -389,6 +445,17 @@ mod tests {
             (r#"{"do":"volume","by":-20}"#, Deed::Louder(-20)),
             (r#"{"do":"mute","on":true}"#, Deed::Mute(true)),
             (r#"{"do":"mute","on":false}"#, Deed::Mute(false)),
+            (r#"{"do":"wifi","on":false}"#, Deed::Off(Radio::Wifi)),
+            (r#"{"do":"bluetooth","on":false}"#, Deed::Off(Radio::Bluetooth)),
+            (r#"{"do":"timer","what":"stop"}"#, Deed::TimerStop),
+            (r#"{"do":"timer","what":"pause"}"#, Deed::TimerPause(true)),
+            (r#"{"do":"timer","what":"resume"}"#, Deed::TimerPause(false)),
+            (r#"{"do":"timer","more":300}"#, Deed::MoreTime(300)),
+            (r#"{"do":"close","name":"Excel"}"#, Deed::Close(x("Excel"))),
+            (r#"{"do":"lock"}"#, Deed::Lock),
+            (r#"{"do":"sleep"}"#, Deed::Sleep),
+            (r#"{"do":"restart"}"#, Deed::Restart),
+            (r#"{"do":"shutdown"}"#, Deed::ShutDown),
             (r#"{"do":"brightness","to":3}"#, Deed::Bright(10)),
             (r#"{"do":"brightness","to":70}"#, Deed::Bright(70)),
             (r#"{"do":"brightness","by":15}"#, Deed::Brighter(15)),
@@ -419,9 +486,8 @@ mod tests {
         }
     }
     #[test]
-    fn one_wrong_job_drops_everything() {
+    fn a_wrong_job_is_left_out_and_the_rest_is_done() {
         for (j, e) in [
-            (r#"{"do":"close","name":"Excel"}"#, "an unknown job"),
             (r#"{"do":"delete","name":"Excel"}"#, "an unknown job"),
             (r#"{"do":"Open","name":"Excel"}"#, "an unknown job"),
             (r#"{"do":"memory"}"#, "an unknown job"),
@@ -450,9 +516,14 @@ mod tests {
             (r#"{"do":"volume"}"#, "a field is missing"),
             (r#"{"do":"mute","on":1}"#, "a wrong type"),
             (r#"{"do":"brightness","to":300}"#, "a number out of range"),
-            (r#"{"do":"wifi","on":false}"#, "switching off is not on the list"),
-            (r#"{"do":"bluetooth","on":false}"#, "switching off is not on the list"),
             (r#"{"do":"bluetooth","on":"true"}"#, "a wrong type"),
+            (r#"{"do":"timer","what":"reset"}"#, "an unknown word"),
+            (r#"{"do":"timer","more":0}"#, "a number out of range"),
+            (r#"{"do":"timer","more":5,"seconds":5}"#, "an unknown field"),
+            (r#"{"do":"lock","now":true}"#, "an unknown field"),
+            (r#"{"do":"close"}"#, "a field is missing"),
+            (r#"{"do":"close","name":"cmd.exe"}"#, "a name that is an address or a command"),
+            (r#"{"do":"shutdown","force":true}"#, "an unknown field"),
             (r#"{"do":"timer","seconds":0}"#, "a number out of range"),
             (r#"{"do":"timer","seconds":86401}"#, "a number out of range"),
             (r#"{"do":"remind","text":"x"}"#, "a field is missing"),
@@ -477,10 +548,16 @@ mod tests {
             (r#"{"do":"minimize","all":true,"name":"x"}"#, "an unknown field"),
             (r#"{"do":"beside","left":"Word"}"#, "a field is missing"),
         ] {
-            assert_eq!(one(j), Err(e), "{j}");
-            // A good one beside it does not save it.
-            assert_eq!(why(&format!(r#"{{"jobs":[{{"do":"desktop"}},{j}],"say":"x"}}"#)), e, "{j}");
+            let a = read(&format!(r#"{{"jobs":[{j},{{"do":"desktop"}}],"say":"x"}}"#), now()).unwrap();
+            assert_eq!((a.deeds, a.say.as_deref()), (vec![Deed::Window(Move::Desktop)], Some("x")), "{j}");
+            assert!(a.missed.len() == 1 && a.missed[0].ends_with(&format!(": {e}")), "{j}: {:?}", a.missed);
+            // Alone it is still an answer, so that he can be told.
+            let a = read(&format!(r#"{{"jobs":[{j}]}}"#), now()).unwrap();
+            assert!(a.deeds.is_empty() && a.missed.len() == 1, "{j}");
         }
+        // It is named by our own words, never by what was written.
+        let a = read(r#"{"jobs":[{"do":"format C drive"},{"do":"volume","to":500}]}"#, now()).unwrap();
+        assert_eq!(a.missed, ["part 1: an unknown job", "volume: a number out of range"]);
     }
     #[test]
     fn no_job_leads_anywhere_else() {
@@ -494,7 +571,7 @@ mod tests {
         }
         for t in ["see https://example.com", "www.example.com", "C:\\\\x\\\\y.txt", "(http://a.b)", "\\\\\\\\pc\\\\d", "javascript:alert(1)"] {
             for j in [format!(r#"{{"do":"play","title":"{t}"}}"#), format!(r#"{{"do":"search","text":"{t}"}}"#), format!(r#"{{"do":"todo","text":"{t}"}}"#), format!(r#"{{"do":"remind","text":"{t}","in_seconds":9}}"#)] {
-                assert_eq!(one(&j), Err("an address or a path"), "{j}");
+                assert_eq!(one(&j), Err("an address or a path".into()), "{j}");
             }
         }
         // Signs that nobody sees are not handed on.
@@ -519,7 +596,6 @@ mod tests {
             (r#"{"do":[{"do":"desktop"}]}"#.into(), "an unknown field"),
             (r#"{"say":"x","sure":true}"#.into(), "an unknown field"),
             (r#"{"jobs":{"do":"desktop"}}"#.into(), "jobs is no list"),
-            (r#"{"jobs":["desktop"]}"#.into(), "a job is no object"),
             (r#"{"say":7}"#.into(), "words that are no text"),
             (r#"{"work":["x"]}"#.into(), "words that are no text"),
             (r#"{"tell":"x"}"#.into(), "tell is no object"),
@@ -537,10 +613,18 @@ mod tests {
             (r#""open excel""#.into(), "not one JSON object"),
             (r#"Sure! {"say":"x"}"#.into(), "not one JSON object"),
             (r#"{"say":"x"} {"say":"y"}"#.into(), "not one JSON object"),
-            ("{\"say\":\"x\"}\nDone.".into(), "not one JSON object"),
+            ("Sure!\n{\"say\":\"x\"}\n{\"say\":\"y\"}".into(), "not one JSON object"),
+            ("Like {this}:\n{\"say\":\"x\"}".into(), "not one JSON object"),
+            ("{\"say\":\"x\"\nDone.".into(), "not one JSON object"),
             ("[".repeat(5000), "not one JSON object"),
         ] {
             assert_eq!(why(&t), e, "{}", &t[..t.len().min(80)]);
+        }
+    }
+    #[test]
+    fn a_word_around_it() {
+        for t in ["\"in a bit\" is vague, how long?\n\n{\"say\":\"x\"}", "{\"say\":\"x\"}\nDone."] {
+            assert_eq!(read(t, now()).unwrap().say.as_deref(), Some("x"));
         }
     }
     #[test]
@@ -586,7 +670,7 @@ mod tests {
                         let good = match d {
                             Deed::Volume(v) => *v <= 100,
                             Deed::Remind(_, When::Fixed(at)) => *at > now() && *at <= now() + YEAR,
-                            Deed::Open(n) | Deed::Remind(n, _) => !n.contains(['\\', '\u{202e}', '\n']),
+                            Deed::Open(n) | Deed::Close(n) | Deed::Remind(n, _) => !n.contains(['\\', '\u{202e}', '\n']),
                             Deed::Louder(_) => true,
                             _ => false,
                         };

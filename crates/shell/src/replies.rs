@@ -18,6 +18,11 @@ pub fn reply(st: &State, q: &Question) -> Option<(String, String, IconRef)> {
         Question::Date(d) => (capital(&long_date(d.date(st.today()))), String::new(), g::CALENDAR),
         Question::Battery => battery(st)?,
         Question::Weather(d) => weather(st, *d)?,
+        Question::Sun(d, rise) => {
+            let (date, minute) = sun(st, *d, *rise)?;
+            let what = if *rise { tr("Sunrise") } else { tr("Sunset") };
+            (st.clock(minute), format!("{what}, {}", long_date(date)), g::CLOCK)
+        }
         Question::Song => match st.track.as_ref().filter(|t| !t.title.is_empty()) {
             Some(t) if t.playing => (t.title.clone(), t.artist.clone(), g::PLAY),
             Some(t) => (t.title.clone(), tr("Paused").into(), g::PAUSE),
@@ -65,6 +70,10 @@ pub fn fact(st: &State, q: &Question) -> Option<Fact> {
             let now = date == today;
             Fact::Weather { date, temp: now.then(|| whole_degrees(st, w.temp)), low: whole_degrees(st, low), high: whole_degrees(st, high), sky: if now { w.sky } else { sky } }
         }
+        Question::Sun(d, rise) => {
+            let (date, minute) = sun(st, *d, *rise)?;
+            Fact::Sun { date, rise: *rise, minute }
+        }
         Question::Song => Fact::Song(st.track.as_ref().filter(|t| !t.title.is_empty()).map(|t| (t.title.clone(), t.artist.clone()))),
         Question::Volume => Fact::Volume { percent: (st.sound.volume * 100.0).round() as u8, muted: st.sound.muted },
         Question::Timer => Fact::Timer(st.timer.as_ref().map(left)),
@@ -93,6 +102,28 @@ pub fn battery(st: &State) -> Option<(String, String, char)> {
 }
 
 /// Only what was fetched today: yesterday's forecast is no answer.
+/// The day that was meant and its sunrise or sunset, where the forecast has it.
+fn sun(st: &State, d: Day, rise: bool) -> Option<(Date, i64)> {
+    let date = d.date(st.today());
+    let (_, up, down) = *st.weather.as_ref()?.sun.iter().find(|x| x.0 == date)?;
+    Some((date, i64::from(if rise { up } else { down })))
+}
+/// The town's weather and sun in one line, for the helper. Numbers and the name of the town, nothing else.
+pub fn outside_now(st: &State) -> Option<String> {
+    let (town, w) = (st.cfg.weather.town.as_ref()?, st.weather.as_ref()?);
+    let today = st.today();
+    let mut s = format!("Where he is: {}. Now {} degrees, feels like {}.", town.name, whole_degrees(st, w.temp), whole_degrees(st, w.feels));
+    for date in [today, today.add(1)] {
+        let day = if date == today { "Today" } else { "Tomorrow" };
+        if let Some((_, low, high, sky)) = w.days.iter().find(|x| x.0 == date) {
+            s += &format!(" {day}: {} to {}, {}.", whole_degrees(st, *low), whole_degrees(st, *high), sky_name(*sky));
+        }
+        if let Some((_, up, down)) = w.sun.iter().find(|x| x.0 == date) {
+            s += &format!(" {day} sunrise {:02}:{:02}, sunset {:02}:{:02}.", up / 60, up % 60, down / 60, down % 60);
+        }
+    }
+    Some(s)
+}
 fn weather(st: &State, d: Day) -> Option<(String, String, char)> {
     let (w, today) = (st.weather.as_ref()?, st.today());
     w.days.first().filter(|x| x.0 == today)?;
@@ -199,7 +230,7 @@ mod tests {
         let mut st = state();
         let hours = [(13, 90.0), (14, 10.0), (20, 35.0), (23, 5.0), (0, 80.0)].map(|(h, p)| (h, 20.0, Sky::Clear, p)).to_vec();
         let days = vec![(DAY, 12.0, 21.0, Sky::Clear), (DAY.add(1), 9.4, 18.6, Sky::Rain)];
-        st.weather = Some(Weather { temp: 20.6, feels: 20.0, wind: 1.0, humidity: 1.0, sky: Sky::Partly, day: true, hours, days });
+        st.weather = Some(Weather { sun: vec![], temp: 20.6, feels: 20.0, wind: 1.0, humidity: 1.0, sky: Sky::Partly, day: true, hours, days });
         // Neither the hour that is over nor the night after counts.
         assert_eq!(said(&st, Question::Weather(Day::Today)), is("21°, Partly cloudy", "Chance of rain 35%"));
         st.now += date::DAY;

@@ -5,6 +5,7 @@
 //! it would hear itself. The greeting is the one exception: the microphone stays open, and hears nothing meanwhile.
 use crate::app::{App, Tick};
 use crate::jobs::Msg;
+use crate::views::topic;
 use smooth_core::speech::{self, Quiet, Said, What};
 use smooth_platform::speak::{self, Engine, How, Spoken};
 use smooth_platform::util;
@@ -38,6 +39,10 @@ impl Mouth {
     pub fn by_hand(&mut self) {
         self.heard = None;
     }
+    /// What is answered was said, and no hand has been at it since.
+    pub fn by_voice(&self) -> bool {
+        self.heard.is_some()
+    }
     fn language(&self, long: bool, now: Instant) -> Option<bool> {
         let recent = self.heard.filter(|h| now.saturating_duration_since(h.0) < STILL).map(|h| h.1);
         recent.or(long.then_some(false))
@@ -53,6 +58,8 @@ impl App {
         let long = matches!(what, What::Finished(_));
         let arabic = match &what {
             What::Finished(t) => Some(speech::in_arabic(t)),
+            // Asked for by voice or by hand, so what comes back is said aloud.
+            What::Reply(t) => self.mouth.language(long, Instant::now()).or(Some(speech::in_arabic(t))),
             _ => self.mouth.language(long, Instant::now()),
         };
         let Some(arabic) = arabic else { return };
@@ -64,6 +71,7 @@ impl App {
         let Some(text) = speech::aloud(&Said { turn: self.mouth.turn, arabic, now: util::local_now(), maker: self.st.cfg.ai.maker, what }) else { return };
         self.cancel(Tick::Mouth);
         self.quieter(true);
+        self.shows_saying(Some(text.clone()));
         self.mouth.now = Some(speak::say(&text, &self.how(), self.link.post(Msg::Spoken)));
         self.wait_for_word();
     }
@@ -101,6 +109,7 @@ impl App {
         self.keep_greeting();
         self.cancel(Tick::Mouth);
         let text = self.greeting();
+        self.shows_saying(Some(text.clone()));
         self.mouth.now = Some(speak::greet(&text, &self.how(), turn, &util::data_dir(), self.link.post(Msg::Spoken)));
     }
     fn greeting(&self) -> String {
@@ -127,7 +136,16 @@ impl App {
     /// What was said has died away in the room: it listens for its name again.
     pub fn mouth_rests(&mut self) {
         self.mouth.now = None;
+        self.shows_saying(None);
+        self.listen_next();
         self.wait_for_word();
+    }
+    /// The pill at the top and the orb show what is being said.
+    fn shows_saying(&mut self, words: Option<String>) {
+        if self.st.speaking != words {
+            self.st.speaking = words;
+            self.dirty |= topic::PILL | topic::VIEW;
+        }
     }
     /// Stop in the middle of the word.
     pub fn be_silent(&mut self) {
@@ -168,11 +186,13 @@ mod tests {
         // A long job is announced, whoever gave it.
         assert_eq!(m.language(true, now), Some(false));
         m.was_told("الساعة كام");
+        assert!(m.by_voice());
         assert_eq!(m.language(false, Instant::now()), Some(true));
         m.was_told("what time is it");
         assert_eq!(m.language(false, Instant::now()), Some(false));
         assert_eq!(m.language(false, Instant::now() + STILL), None);
         m.by_hand();
+        assert!(!m.by_voice());
         assert_eq!(m.language(false, Instant::now()), None);
     }
     #[test]

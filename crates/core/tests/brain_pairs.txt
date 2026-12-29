@@ -6,8 +6,8 @@
 #
 # All names of people, artists, chats and things are made up.
 #
-# For every "say": the manner of an old English butler, polite, calm, brief, a little dry. "Sir" at most once and not in every
-# answer. In Arabic plain, polite Egyptian, «حضرتك» or «يا فندم» at most once. No wit about health, money, people or bad news.
+# For every "say": like a sharp, warm friend: short, everyday words. No "sir" in new lines; where one still stands, at most once.
+# In Arabic normal, neutral Egyptian. No jokes about health, money, people or bad news.
 
 < {"said":"put discourd on the left and crome on the right","open":["Google Chrome","Discord"],"programs":["Discord","Google Chrome"]}
 > {"jobs":[{"do":"beside","left":"Discord","right":"Google Chrome"}]}

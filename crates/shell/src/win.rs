@@ -52,11 +52,13 @@ pub enum Ev {
     Explorer,
     /// The session ends; keep what must be kept.
     Ending,
+    /// Esc, while something of ours covers the screen. It is asked for only then.
+    Escape,
     /// Another instance was started with this request.
     Call(Call),
     /// Files or text dragged over a window; `None` when it leaves.
-    Drag(isize, Option<(i32, i32)>),
-    Drop(isize, Vec<String>, Option<String>),
+    Drag(isize, Option<(i32, i32)>, bool),
+    Drop(isize, Vec<String>, Option<String>, bool),
     /// A screen reader or another tool wants something from the place with this number.
     Ask(isize, usize, crate::uia::Ask),
 }
@@ -163,6 +165,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 return LRESULT(1);
             }
             WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+            WM_HOTKEY => push(Ev::Escape),
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 push(Ev::Key(w.0 as u16));
                 // Alt+F4 must reach nobody, F10 must not open a menu.
@@ -345,6 +348,16 @@ pub fn raise(h: isize) {
 pub fn destroy(h: isize) {
     unsafe {
         let _ = DestroyWindow(hwnd(h));
+    }
+}
+/// Hear Esc wherever the keyboard is, or give it back. Windows gives a key to one program only; when another one has
+/// taken it, a click still works.
+pub fn escape(host: isize, on: bool) {
+    unsafe {
+        let _ = match on {
+            true => RegisterHotKey(Some(hwnd(host)), 1, MOD_NOREPEAT, VK_ESCAPE.0 as u32),
+            false => UnregisterHotKey(Some(hwnd(host)), 1),
+        };
     }
 }
 /// Make the thread that owns a window look at the list of events.

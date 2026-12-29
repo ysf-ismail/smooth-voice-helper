@@ -1,6 +1,7 @@
 //! Settings. Each page is a list of rows; every change applies at once.
 use super::bar::{limit, utc};
 use super::welcome::mark;
+use crate::looks::Card;
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::config::*;
@@ -160,6 +161,34 @@ impl List<'_, '_, '_> {
     }
 }
 
+/// The orb, the weather card, the planet and the photos: each with its own switch, all off until he turns them on.
+fn bigger_looks(l: &mut List) {
+    let st = l.ui.st;
+    let cfg = &st.cfg;
+    l.section(tr("Bigger looks"));
+    l.toggle(tr("Full-screen orb"), &tr("After “{}”, while it listens or speaks").replace("{}", smooth_core::who::wake()), cfg.looks.orb, |c| c.looks.orb ^= true);
+    l.toggle(tr("Weather card"), tr("When you ask for the weather by voice"), cfg.looks.weather, |c| c.looks.weather ^= true);
+    if cfg.looks.weather {
+        match cfg.weather.town {
+            Some(_) => l.button(tr("See it now"), "", tr("Show"), Act::Look(Card::Weather)),
+            None => l.note(tr("Choose a town first, under Weather and accounts. Nothing is fetched until then.")),
+        }
+    }
+    l.toggle(tr("Growing planet"), tr("It grows as you tick today's to-dos"), cfg.looks.planet, |c| c.looks.planet ^= true);
+    if cfg.looks.planet {
+        l.button(tr("See it now"), "", tr("Show"), Act::Look(Card::Planet));
+    }
+    l.toggle(tr("Photo slideshow"), tr("Your own photos out of one folder"), cfg.looks.slideshow, |c| c.looks.slideshow ^= true);
+    if cfg.looks.slideshow {
+        let folder = cfg.looks.photos.as_str();
+        l.button(tr("Photo folder"), if folder.is_empty() { tr("Nothing is read until you choose one") } else { folder }, tr("Choose folder"), Act::ChoosePhotos);
+        if !folder.is_empty() {
+            l.button(tr("See it now"), "", tr("Show"), Act::Look(Card::Photos));
+        }
+    }
+    l.note(tr("They never cover a game, a full-screen app or a call. A click sends them away."));
+}
+
 macro_rules! picks {
     ($cur:expr, $a:ident . $b:ident; $($label:expr => $val:expr),+ $(,)?) => {
         &[$(($label, $cur == $val, Rc::new(|c: &mut Config| c.$a.$b = $val) as Change)),+]
@@ -192,7 +221,7 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Basics"));
             l.pick(tr("Language"), "", picks!(cfg.general.language, general.language; tr("Automatic") => Lang::Auto, "English" => Lang::En, "Polski" => Lang::Pl));
             l.field(tr("What to call you"), "", Field::Name, st.user.split(' ').next().unwrap_or(""));
-            l.pick(tr("Size"), "", picks!(cfg.general.size, general.size; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger));
+            l.pick(tr("Size"), "", picks!(cfg.general.size, general.size; tr("Extra small") => Size::ExtraSmall, tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger));
             l.pick(tr("Clock"), "", picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, "24 h" => Clock::H24, "12 h" => Clock::H12));
             l.toggle(tr("Week starts on Monday"), "", cfg.general.week_starts_monday, |c| c.general.week_starts_monday ^= true);
             l.section("Windows");
@@ -226,10 +255,14 @@ fn rows(l: &mut List, p: Page) {
             if !st.look.animations {
                 l.note(tr("Animation effects are switched off in Windows, so everything appears at once here too."));
             }
+            bigger_looks(l);
         }
         Page::Bar => {
             l.section(tr("Position"));
             l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
+            if cfg.bar.edge == Edge::Bottom {
+                l.toggle(tr("Pill at the top"), tr("It stands alone, in the middle of the main screen"), cfg.bar.pill_top, |c| c.bar.pill_top ^= true);
+            }
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
             l.pick(
                 tr("Hide by itself"),
@@ -290,18 +323,22 @@ fn rows(l: &mut List, p: Page) {
                 if !more.is_empty() {
                     l.note(&more);
                 }
-                l.toggle(tr("Answer out loud"), tr("Only when you spoke to it, or when a long job is done"), cfg.speech.on, |c| c.speech.on ^= true);
+                l.toggle(tr("Answer out loud"), tr("Also the answers to what you type, and when a long job is done"), cfg.speech.on, |c| c.speech.on ^= true);
                 if cfg.speech.on {
                     l.toggle(tr("Natural voice, over the internet"), "", cfg.speech.natural, |c| c.speech.natural ^= true);
                     l.note(tr(VOICE_GETS));
                     if cfg.speech.natural && !smooth_platform::speak::can_help() {
-                        l.note(tr("The natural voice is not installed, so a voice of Windows speaks"));
+                        l.note(tr("The natural voice is not installed, so nothing is said"));
                     }
                     l.button(tr("Voice"), "", tr("Try the voice"), Act::TryVoice);
                     l.toggle(&tr("Greet me when I only say “{}”").replace("{}", who::wake()), "", cfg.speech.greet, |c| c.speech.greet ^= true);
                     if cfg.speech.greet {
                         let first = smooth_core::speech::called("", &cfg.general.name);
                         l.field(tr("What the greeting calls you"), "", Field::CallMe, &first);
+                    }
+                    // Without a learned voice nothing listens without the name.
+                    if smooth_platform::voice::knows_him() {
+                        l.toggle(tr("Listen again after a reply"), tr("For a moment, without the wake word, and only to your own voice"), cfg.speech.follow_up, |c| c.speech.follow_up ^= true);
                     }
                 }
             }
@@ -434,6 +471,8 @@ fn rows(l: &mut List, p: Page) {
             l.field(tr("Folder it may read"), "", Field::WorkFolder, tr("No folder chosen yet"));
             l.field(tr("Folder with your past chats"), "", Field::ChatsFolder, tr("No folder chosen yet"));
             memory(l);
+            l.toggle(tr("Note what did not work"), tr("One line each, in a file on this laptop"), cfg.ai.missed, |c| c.ai.missed ^= true);
+            missed(l);
         }
         Page::Feeds => {
             l.section(tr("Weather"));
@@ -502,7 +541,7 @@ fn rows(l: &mut List, p: Page) {
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
 
 /// What goes out once Claude helps.
-pub(crate) const CLAUDE_GETS: &str = "Your sentence, the last few before it, the time, the names of some programs and what you told it to remember are sent to Claude, under your own account.";
+pub(crate) const CLAUDE_GETS: &str = "Your sentence, the last few before it, the time, the names of some programs and what you told it to remember are sent to Claude, under your own account. A question about the weather or the sun also takes your town along, and a job that did not work what failed.";
 
 /// What `ai.anyone` does, and when it does not: only where Gemini helps.
 const ANYONE_GETS: &str = "A question or a request heard after “{}” that the bar cannot do itself goes to Gemini at once, whoever said it, and with “Answer out loud” on the answer is spoken. What the answer wants to do still waits for Enter. It sometimes wakes by mistake, so words said in the room can go to Google too.";
@@ -523,6 +562,20 @@ fn memory(l: &mut List) {
     l.ui.button(rect(q.right() - w, q.cy() - 16.0, w, 32.0), None, open, Kind::Normal, Act::Memory(true)).detail = title.into();
     if there {
         l.ui.button(rect(q.right() - w - 8.0 - x, q.cy() - 16.0, x, 32.0), None, clear, Kind::Quiet, Act::Memory(false)).detail = title.into();
+    }
+}
+
+/// What did not work: a file to look into, and to throw away.
+fn missed(l: &mut List) {
+    let there = crate::app::file(smooth_core::missed::FILE).exists();
+    let (open, clear) = (tr("Open"), tr("Clear everything"));
+    let wide = |s: &str| l.ui.p.measure(s, 13.0, 600) + 32.0;
+    let (w, x) = (wide(open), if there { wide(clear) } else { 0.0 });
+    let title = tr("What did not work");
+    let Some(q) = l.row(title, tr("It is not sent anywhere"), w + x + 8.0) else { return };
+    l.ui.button(rect(q.right() - w, q.cy() - 16.0, w, 32.0), None, open, Kind::Normal, Act::Missed(true)).detail = title.into();
+    if there {
+        l.ui.button(rect(q.right() - w - 8.0 - x, q.cy() - 16.0, x, 32.0), None, clear, Kind::Quiet, Act::Missed(false)).detail = title.into();
     }
 }
 

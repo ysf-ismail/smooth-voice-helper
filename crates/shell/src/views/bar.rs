@@ -3,12 +3,15 @@ use crate::look::{self, Look};
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
+use smooth_compose::painter::TextStyle;
 use smooth_compose::Align;
 use smooth_core::agents::Phase;
 use smooth_core::claude::Chat;
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Ai, Count, Detail, Island};
 use smooth_core::date::{countdown, minutes, span, Date};
+use smooth_core::day;
+use smooth_core::orb::Orb;
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, tr, weekday_short};
 use smooth_core::remind::{self, Reminder};
@@ -40,6 +43,15 @@ const PLAY: char = '\u{E768}';
 const PAUSE: char = '\u{E769}';
 const NEXT: char = '\u{E893}';
 pub const SHOT_ROUND: f32 = 10.0;
+/// The pill at the top while it is pointed at. It is never narrower than this, nor than it was before, and what it says has
+/// a row of its own under the orb.
+const WIDE: f32 = 340.0;
+const ROW: f32 = 48.0;
+/// The picture of the orb has a soft edge: this much of it may lie under the row, and so far is the row from the foot.
+const SOFT: f32 = 14.0;
+const FOOT: f32 = 10.0;
+/// The corners of an island that is higher than the pill at rest.
+pub const ROUND: f32 = 32.0;
 pub const CODE_SIZE: (f32, f32) = (400.0, 196.0);
 
 /// Lays things out from left to right. Without a painter it only measures.
@@ -51,11 +63,14 @@ struct Flow<'u, 'a, 'p> {
     /// How many buttons for the music there is room for.
     keys: usize,
     x: f32,
+    y: f32,
     h: f32,
+    /// The orb has been drawn already, so the pill does not begin with it.
+    bare: bool,
 }
 impl<'a, 'p> Flow<'_, 'a, 'p> {
     fn add(&mut self, w: f32, f: impl FnOnce(&mut Ui<'a, 'p>, Rect)) {
-        let r = rect(self.x, 0.0, w, self.h);
+        let r = rect(self.x, self.y, w, self.h);
         if let Some(ui) = &mut self.ui {
             f(ui, r);
         }
@@ -94,16 +109,32 @@ fn lines(r: Rect) -> [Rect; 2] {
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
+    let rest = at_rest(st, sh, ctx, i);
+    match swollen(st, ctx).filter(|_| i == Island::Pill) {
+        // All of what was under the pointer stays under it.
+        Some(orb) => (rest.0.max(WIDE), swollen_height(orb)),
+        None => rest,
+    }
+}
+/// How large an island is while nobody points at it.
+pub fn at_rest(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
     let l = look::of(st);
     let h = if i == Island::Pill { l.pill } else { l.island };
-    let mut f = Flow { ui: None, sh, c: look::palette(st, i), l, keys: KEYS, x: 0.0, h };
+    let mut f = Flow { ui: None, sh, c: look::palette(st, i), l, keys: KEYS, x: 0.0, y: 0.0, h, bare: false };
     island(&mut f, st, ctx, i);
     (f.x.ceil(), h)
+}
+/// How large the orb is in the pill of this screen, if that one has grown under the pointer.
+pub fn swollen(st: &State, ctx: Ctx) -> Option<f32> {
+    st.swollen.filter(|s| s.monitor == ctx.monitor && crate::layout::pill_on_top(st, ctx.monitor)).map(|s| s.orb)
+}
+pub fn swollen_height(orb: f32) -> f32 {
+    (orb - SOFT + ROW + FOOT).ceil()
 }
 /// How wide the pill is with no more than so many buttons for the music.
 pub fn pill_width(st: &State, sh: &Shared, keys: usize) -> f32 {
     let l = look::of(st);
-    let mut f = Flow { ui: None, sh, c: look::palette(st, Island::Pill), l, keys, x: 0.0, h: l.pill };
+    let mut f = Flow { ui: None, sh, c: look::palette(st, Island::Pill), l, keys, x: 0.0, y: 0.0, h: l.pill, bare: false };
     pill(&mut f, st);
     f.x.ceil()
 }
@@ -114,7 +145,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
     if let Some(whole) = whole(st, i) {
         let a = ui.p.area();
         let undo = matches!(&st.toast, Some(t) if i == Island::Pill && st.pill() == Pill::Toast && matches!(t.to, To::Undo(_)));
-        let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
+        let s = ui.spot(a, &whole.0, (a.h / 2.0).min(ROUND), whole.1);
         s.alt = Act::Open(What::Menu(Menu::Bar));
         s.detail = detail(st, i);
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
@@ -128,12 +159,91 @@ pub fn draw(ui: &mut Ui, i: Island) {
             _ => None,
         };
     }
+    if let Some(orb) = swollen(st, ctx).filter(|_| i == Island::Pill) {
+        return large(ui, orb);
+    }
     // As many as the width it was given has room for.
     let room = ui.p.area().w + 0.5;
     let keys = if i == Island::Pill { (1..=KEYS).rev().find(|k| pill_width(st, sh, *k) <= room).unwrap_or(1) } else { KEYS };
-    island(&mut Flow { ui: Some(ui), sh, c, l: look::of(st), keys, x: 0.0, h }, st, ctx, i);
+    island(&mut Flow { ui: Some(ui), sh, c, l: look::of(st), keys, x: 0.0, y: 0.0, h, bare: false }, st, ctx, i);
 }
 
+/// The pill at the top while it is pointed at: the orb, large and in the middle, and under it what the pill says otherwise,
+/// with the same buttons.
+fn large(ui: &mut Ui, orb: f32) {
+    let (st, c, l, a) = (ui.st, ui.c, look::of(ui.st), ui.p.area());
+    ui.out.orb = Some((rect(a.cx() - orb / 2.0, 0.0, orb, orb), crate::orb::state(st), st.pal.accent));
+    let row = rect(0.0, a.h - FOOT - ROW, a.w, ROW);
+    let sh = ui.p.shared();
+    if let Some((title, below)) = words(st) {
+        let r = row.inset(24.0, 0.0);
+        let size = l.title + 1.0;
+        match below {
+            Some(below) => {
+                let [up, down] = lines(r);
+                ui.center(&title, up, size, 600, c.text);
+                ui.center(&below, down, l.more, 400, c.dim);
+            }
+            None if sh.measure(&title, size, 600, None).0 <= r.w => ui.center(&title, r, size, 600, c.text),
+            None => ui.p.text(&two_lines(sh, &title, size, r.w), r, TextStyle { wrap: true, ..Ui::style(size, 600, c.text, Align::Center) }),
+        }
+        return;
+    }
+    let mut f = Flow { ui: None, sh, c, l, keys: KEYS, x: 0.0, y: row.y, h: row.h, bare: true };
+    pill(&mut f, st);
+    let x = ((a.w - f.x) / 2.0).max(0.0).round();
+    pill(&mut Flow { ui: Some(ui), x, ..f }, st);
+}
+/// What the large pill says in words of its own; `None`: it shows what the small one shows, with its signs and buttons.
+fn words(st: &State) -> Option<(String, Option<String>)> {
+    if let Some(words) = talk(st) {
+        return Some((words, None));
+    }
+    (st.pill() == Pill::Idle).then(|| (greeting(st), None))
+}
+/// As much of a text as two lines of this width hold.
+fn two_lines(sh: &Shared, s: &str, size: f32, w: f32) -> String {
+    let fits = |s: &str| sh.measure(s, size, 600, Some(w)).1 <= sh.measure("x\ny", size, 600, Some(w)).1 + 0.5;
+    if fits(s) {
+        return s.into();
+    }
+    let all: Vec<char> = s.chars().collect();
+    let cut = |n: usize| format!("{}…", all[..n].iter().collect::<String>().trim_end());
+    let (mut some, mut many) = (0, all.len());
+    while many - some > 1 {
+        let n = (some + many) / 2;
+        if fits(&cut(n)) {
+            some = n;
+        } else {
+            many = n;
+        }
+    }
+    cut(some)
+}
+
+/// What is left of the pill while a window lies under it: the day as far as it has gone, bright, and the rest pale.
+pub fn line(ui: &mut Ui) {
+    let (a, c) = (ui.p.area(), ui.c);
+    let gone = day::along(minutes(ui.st.now) as u16);
+    ui.p.fill(a, a.h / 2.0, c.accent.alpha(0.35));
+    if gone > 0.0 {
+        ui.p.fill(rect(a.x, a.y, (a.w * gone).max(a.h), a.h), a.h / 2.0, c.accent);
+    }
+}
+
+/// The pill shows what goes on between him and the helper instead of what it would show, unless that is something that
+/// has just come in: a message, a code, a screenshot, a reminder, the volume. `None`: it shows what it always does.
+fn talk(st: &State) -> Option<String> {
+    if !crate::layout::high(st) {
+        return None;
+    }
+    let free = match st.pill() {
+        Pill::Idle | Pill::Media | Pill::Timer | Pill::Next(_) | Pill::Agents => true,
+        Pill::Work => matches!(crate::orb::state(st), Orb::Yes | Orb::Hear | Orb::Speak),
+        _ => false,
+    };
+    crate::orb::says(st).filter(|_| free)
+}
 /// What an island says, in words.
 fn detail(st: &State, i: Island) -> String {
     let s = &st.stats;
@@ -156,6 +266,9 @@ fn detail(st: &State, i: Island) -> String {
 /// Islands that are one big button: what they are called and what they open.
 fn whole(st: &State, i: Island) -> Option<(String, Act)> {
     let w = |s: &'static str| Some((tr(s).to_string(), Act::Toggle(What::Widget(i))));
+    if let Some(words) = talk(st).filter(|_| i == Island::Pill) {
+        return Some((words, Act::Toggle(What::Ask)));
+    }
     match i {
         Island::Pill => Some(match st.pill() {
             Pill::Toast => {
@@ -720,6 +833,26 @@ pub fn shot_place(st: &State) -> Option<Rect> {
 
 fn pill(f: &mut Flow, st: &State) {
     let (c, l) = (f.c, f.l);
+    // The pill at the top begins with the orb.
+    let high = crate::layout::high(st);
+    if high && !f.bare {
+        let o = crate::orb::state(st);
+        f.gap(6.0);
+        f.add(28.0, |ui, r| ui.out.orb = Some((r.center(38.0, 38.0), o, st.pal.accent)));
+        if let Some(words) = talk(st) {
+            f.gap(9.0);
+            let w = f.sh.measure(&words, l.title, 600, None).0.ceil().min(300.0) + 2.0;
+            f.add(w, |ui, r| ui.text(&words, r, l.title, 600, c.text));
+            f.gap(18.0);
+            return;
+        }
+        if st.pill() == Pill::Idle {
+            f.gap(9.0);
+            f.text(&greeting(st), l.title, 600, c.text);
+            f.gap(18.0);
+            return;
+        }
+    }
     match st.pill() {
         Pill::Idle => {
             f.gap(18.0);
@@ -891,7 +1024,11 @@ fn pill(f: &mut Flow, st: &State) {
             let Some(j) = st.job() else { return };
             let works = j.answer.is_none() && !j.step.is_empty();
             f.gap(7.0);
-            f.add(FACE, |ui, r| {
+            // With the orb there, it is the one that turns.
+            f.add(if high { 0.0 } else { FACE }, |ui, r| {
+                if high {
+                    return;
+                }
                 let (sign, colour) = match &j.answer {
                     Some(Ok(_)) => (g::CHECK, c.good),
                     Some(Err(_)) => (g::CLOSE, c.warn),

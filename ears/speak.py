@@ -21,10 +21,15 @@ import sys
 import threading
 import time
 
-LIMIT = 6.0         # after that the bar has given up, and a voice of Windows says it
+LIMIT = 25.0        # after that the bar has given up, and nothing is said
 WAITS = 120.0       # so long it waits for a sentence, if it was started before there was one
 MOST = 2000         # characters. The bar sends about 200
 RATE = 24000        # what the service sends
+SLOW = 2.5          # seconds. By then it is there nearly always, so it is asked again, twice, and the first answer is taken
+# The sound: warm below, soft above, even, in a very small room.
+FILM = (('equalizer', 'f=140:t=q:w=1:g=3'), ('equalizer', 'f=3200:t=q:w=1.2:g=1.5'), ('highshelf', 'f=8500:g=-2'),
+        ('acompressor', 'threshold=-20dB:ratio=2.5:attack=8:release=120'), ('aecho', '0.9:0.5:18|31:0.10|0.06'),
+        ('volume', '1.5'), ('alimiter', 'limit=0.9'))
 
 
 def put(data):
@@ -44,6 +49,36 @@ def wav(sound, rate):
 def tone():
     import math
     return b''.join(struct.pack('<h', round(8000 * math.sin(2 * math.pi * 440 * i / RATE))) for i in range(RATE // 2))
+
+
+def film(sound):
+    """The same sound, as in a film. If that cannot be done, as it was."""
+    try:
+        from fractions import Fraction
+        import av
+        g = av.filter.Graph()
+        way = [g.add_abuffer(format='s16', sample_rate=RATE, layout='mono', time_base=Fraction(1, RATE))]
+        way += [g.add(name, how) for name, how in FILM]
+        way += [g.add('aformat', 'sample_fmts=s16:sample_rates=%d:channel_layouts=mono' % RATE), g.add('abuffersink')]
+        for a, b in zip(way, way[1:]):
+            a.link_to(b)
+        g.configure()
+        f = av.AudioFrame(format='s16', layout='mono', samples=len(sound) // 2)
+        f.planes[0].update(sound.ljust(f.planes[0].buffer_size, b'\0'))
+        f.sample_rate, f.pts, f.time_base = RATE, 0, Fraction(1, RATE)
+        way[0].push(f)
+        way[0].push(None)
+        out = []
+        while True:
+            try:
+                o = way[-1].pull()
+            except (av.EOFError, av.BlockingIOError):
+                break
+            out.append(bytes(o.planes[0])[:2 * o.samples])
+        return b''.join(out) or sound
+    except Exception as e:
+        print(type(e).__name__, e, file=sys.stderr)
+        return sound
 
 
 def decode(mp3):
@@ -67,8 +102,24 @@ def fetch(q):
     async def all_of_it(voice, pitch):
         return b''.join([c['data'] async for c in edge_tts.Communicate(q['text'], voice, rate=q['rate'], pitch=pitch).stream() if c['type'] == 'audio'])
 
+    async def first_of_two(voice, pitch):
+        """Now and then an answer takes nine seconds, or none comes, and the next one is there in two."""
+        running, again, wrong = {asyncio.ensure_future(all_of_it(voice, pitch))}, [SLOW, 2 * SLOW], None
+        while running:
+            done, running = await asyncio.wait(running, timeout=again[0] if again else None, return_when=asyncio.FIRST_COMPLETED)
+            for t in done:
+                if not t.exception() and t.result():
+                    return t.result()
+                wrong = t.exception() or wrong
+            if again and not isinstance(wrong, edge_tts.exceptions.NoAudioReceived):
+                again.pop(0)
+                running = running | {asyncio.ensure_future(all_of_it(voice, pitch))}
+        if wrong:
+            raise wrong
+        return b''
+
     try:
-        return asyncio.run(all_of_it(q['voice'], q['pitch']))
+        return asyncio.run(first_of_two(q['voice'], q['pitch']))
     except edge_tts.exceptions.NoAudioReceived:
         # The service has a voice in its list and no sound for it: so it was seen with Shakir.
         if q['voice'] != 'ar-EG-ShakirNeural':
@@ -115,6 +166,7 @@ def main():
         put(b'missing\n')
     try:
         sound = decode(fetch(q))
+        sound = film(sound) if sound else sound
     except Exception as e:
         print(type(e).__name__, e, file=sys.stderr)
         sound = b''

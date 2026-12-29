@@ -65,6 +65,12 @@ pub enum Tick {
     /// What is being dragged hangs straight again.
     Level,
     Reveal,
+    /// The pointer has rested on the line that the pill at the top has shrunk to.
+    Peek,
+    /// Is the pointer still on the pill that has grown under it?
+    Swell,
+    /// Something that is being dragged has rested on an app.
+    Spring,
     /// Is the window on the pointer still wanted there?
     Haul,
     /// The time of a reminder has come.
@@ -90,6 +96,8 @@ pub enum Tick {
     Mic,
     /// The last word was said a moment ago.
     Mouth,
+    /// Whether what was just done really happened.
+    Seen,
     Towns,
     Rescan,
     Weather,
@@ -113,6 +121,14 @@ pub enum Tick {
     TrayClick,
     /// Give a tray app time to take focus or finish exiting.
     TrayMenu,
+    /// The talk is over, and the orb goes.
+    Orb,
+    /// A card has been there long enough.
+    Card,
+    /// The next photo.
+    Slide,
+    /// What has faded away can be destroyed.
+    Gone,
 }
 
 struct TrayMenu {
@@ -222,6 +238,13 @@ pub struct App {
     tray_menu: Option<TrayMenu>,
     passing: Option<Passing>,
     // The world outside.
+    /// The screen where the pointer has called the pill at the top back, and those where a window lies under it.
+    pub peek: Option<isize>,
+    /// Since when the pointer has been off the pill that has grown under it.
+    left: Option<Instant>,
+    /// The app in the bar that something is being dragged over.
+    pub aimed: Option<String>,
+    pub crowned: Vec<isize>,
     /// Screens covered by something that is full screen, and those where a window reaches the bar.
     pub covered: Vec<isize>,
     reached: Vec<isize>,
@@ -242,6 +265,8 @@ pub struct App {
     /// What was asked of Claude, and what came before it.
     pub mind: crate::acts::claude::Mind,
     pub mouth: crate::aloud::Mouth,
+    /// The orb, the cards and the photos; see `looks`.
+    pub bigger: crate::looks::Looks,
     /// The brightness was asked for in words: the number of the last such order. It is answered when so many are carried out.
     pub bright: Option<u32>,
     /// Radios that were switched on and have not answered: which, the number of the order, and whether it was in words.
@@ -370,6 +395,10 @@ impl App {
             passing: None,
             active: false,
             tray_menu: None,
+            peek: None,
+            left: None,
+            aimed: None,
+            crowned: vec![],
             covered: vec![],
             reached: vec![],
             looks: vec![],
@@ -384,6 +413,7 @@ impl App {
             missed: Default::default(),
             mind: Default::default(),
             mouth: Default::default(),
+            bigger: Default::default(),
             bright: None,
             radios: vec![],
             powers: 0,
@@ -521,6 +551,7 @@ impl App {
                 eprintln!("painted {:.1} ms, topics {dirty:x}", since.elapsed().as_secs_f32() * 1000.0);
             }
         }
+        self.looks_sync();
         let now = Instant::now();
         let mut next = None::<Instant>;
         for s in &mut self.screens {
@@ -687,6 +718,7 @@ impl App {
             Tick::Shoot => self.shot_taken(),
             Tick::Ask => self.open_chosen(),
             Tick::Mouth => self.mouth_rests(),
+            Tick::Seen => self.look_again(),
             Tick::Mic => {
                 self.show_use();
                 self.wait_for_word();
@@ -742,6 +774,28 @@ impl App {
                     self.look_around();
                 }
             }
+            Tick::Peek => {
+                if let Some(n) = self.on_top_pill() {
+                    let (id, scale, thin) = (self.screens[n].m.id, self.screens[n].scale, self.screens[n].thin);
+                    if !self.barred(n) {
+                        self.st.swollen = Some(Swollen { monitor: id, orb: smooth_core::orb::large(scale) });
+                        self.left = None;
+                        self.dirty |= topic::PILL;
+                    }
+                    if thin {
+                        self.peek = Some(id);
+                        self.look_around();
+                    } else {
+                        self.crowd(n);
+                    }
+                }
+            }
+            Tick::Swell => {
+                if let Some(n) = self.st.swollen.and_then(|s| self.screens.iter().position(|x| x.m.id == s.monitor)) {
+                    self.crowd(n);
+                }
+            }
+            Tick::Spring => self.spring(),
             Tick::Hop => self.hop(),
             Tick::Started => self.started(),
             Tick::Early => self.early(),
@@ -839,12 +893,16 @@ impl App {
             }
             Tick::TrayClick => self.tray_click = None,
             Tick::TrayMenu => self.tray_foreground(true),
+            Tick::Orb | Tick::Card | Tick::Slide | Tick::Gone => self.looks_tick(t),
         }
     }
 
     // What the system says.
 
     fn event(&mut self, e: Ev) {
+        if self.looks_event(&e) {
+            return;
+        }
         match e {
             Ev::Active(h, on) => {
                 if !self.screens.iter().any(|s| s.input == h) {
@@ -913,6 +971,7 @@ impl App {
                         self.close(false);
                     }
                     self.hush();
+                    self.st.confirm = None;
                     self.be_silent();
                     self.wait_for_word();
                     if self.st.cfg.ai.brain {
@@ -951,8 +1010,8 @@ impl App {
             }
             Ev::Call(Call::Quit) => self.quit(),
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
-            Ev::Drop(h, files, text) => self.dropped(h, files, text),
-            Ev::Drag(h, at) => self.dragged(h, at),
+            Ev::Drop(h, files, text, own) => self.dropped(h, files, text, own),
+            Ev::Drag(h, at, own) => self.dragged(h, at, own),
             Ev::Ask(h, n, a) => self.asked(h, n, a),
             e => self.input(e),
         }
@@ -981,6 +1040,7 @@ impl App {
                     s.raise();
                 }
             }
+            self.looks_raise();
         }
         self.after(Tick::Windows, 40);
     }
@@ -1349,6 +1409,13 @@ impl App {
                 c.bar.icons.insert(id.clone(), path.clone());
             }),
             Msg::Picked(p) => self.picked(p),
+            Msg::PhotoFolder(folder) => {
+                self.set(|c| c.looks.photos = folder);
+                // The dialog has taken the settings away: show what was chosen.
+                self.open(What::Settings(Page::Look), None, None);
+            }
+            Msg::Album(turn, files, width) => self.album_read(turn, files, width),
+            Msg::Photo(turn, found) => self.photo_read(turn, found),
         }
     }
 
@@ -1423,6 +1490,7 @@ impl App {
             crate::drop::accept(s.input);
         }
         self.st.monitor = self.screens.first().map_or(0, |s| s.m.id);
+        self.st.main_screen = self.st.monitor;
         let px = if self.screens.iter().any(|s| s.scale > 1.55) { 96 } else { 64 };
         if crate::icons::SIZE.swap(px, Relaxed) != px {
             self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
@@ -1450,6 +1518,8 @@ impl App {
     pub fn start_over(&mut self) {
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
         self.grab = crate::input::Grab::None;
+        self.st.swollen = None;
+        self.looks_close();
         self.gfx.recover();
         if self.build().is_ok() {
             if self.failed >= GIVE_BACK {
@@ -1640,7 +1710,13 @@ impl App {
         let front = wins::foreground();
         let mut covered: Vec<isize> = vec![];
         self.reached.clear();
+        self.crowned.clear();
         for s in &self.screens {
+            if let Some(crown) = s.crown(&self.st) {
+                if self.st.wins.iter().any(|w| !w.minimized && !crate::overlay::films(&w.exe) && wins::reaches(w.hwnd, s.m.id, crown) && !wins::behind_desktop(w.hwnd)) {
+                    self.crowned.push(s.m.id);
+                }
+            }
             let reaches = |w: &wins::Win| !w.minimized && wins::reaches(w.hwnd, s.m.id, s.area(&self.st)) && !wins::behind_desktop(w.hwnd);
             if self.st.cfg.bar.hide == Hide::Covered && self.st.wins.iter().any(reaches) {
                 self.reached.push(s.m.id);
@@ -1661,6 +1737,10 @@ impl App {
             self.playing = playing;
             self.wait_for_word();
             if playing {
+                // Nothing that was heard before starts by itself now.
+                self.wait();
+                // A yes that was waited for is not waited for any more.
+                (self.st.confirm, self.ears.then) = (None, None);
                 self.be_silent();
                 smooth_platform::speak::cool();
                 self.end_ring();
@@ -1778,7 +1858,84 @@ impl App {
             if pointed {
                 self.after(Tick::Look, 400);
             }
+            self.crowd(n);
         }
+    }
+    /// The screen where the pointer is on the pill at the top, or on the line that is left of it.
+    pub fn on_top_pill(&self) -> Option<usize> {
+        let Some((w, Slot::Bar(Island::Pill), _)) = self.hover else { return None };
+        self.screens.iter().position(|s| s.input == w && crate::layout::pill_on_top(&self.st, s.m.id))
+    }
+    /// Whether the pill at the top may not grow there: something of it is open below, the picture of a screenshot has its
+    /// place in the small one, or the screen belongs to a game or a film.
+    fn barred(&self, n: usize) -> bool {
+        let s = &self.screens[n];
+        self.game
+            || self.playing
+            || self.covered.contains(&s.m.id)
+            || !s.side.shows(Island::Pill)
+            || self.shown.panel.as_ref().is_some_and(|p| p.monitor == s.m.id)
+            || self.shown.cargo.is_some()
+            || self.taking.is_some()
+            || self.st.pill() == Pill::Shot
+    }
+    /// The pill that has grown under the pointer stays until that has left it. And one that could not grow may do so now.
+    fn swell(&mut self, n: usize) {
+        let s = &self.screens[n];
+        let id = s.m.id;
+        let on = self.on_top_pill() == Some(n) && s.island(Island::Pill).zip(self.depth_from_top(s)).is_some_and(|(r, at)| crate::overlay::within(r, at));
+        let barred = self.barred(n);
+        if self.st.swollen.is_none_or(|w| w.monitor != id) {
+            if on && !barred && matches!(self.grab, crate::input::Grab::None) && self.shown.menu.is_none() {
+                self.after(Tick::Peek, 150);
+            }
+            return;
+        }
+        let held = !matches!(self.grab, crate::input::Grab::None) || self.shown.menu.as_ref().is_some_and(|p| p.monitor == id);
+        let (stays, left) = crate::overlay::stays(crate::overlay::Touching { over: on, held, barred }, self.left, Instant::now());
+        self.left = left;
+        self.cancel(Tick::Swell);
+        if !stays {
+            self.st.swollen = None;
+            self.dirty |= topic::PILL;
+        } else if let Some(since) = left {
+            self.at(Tick::Swell, since + crate::overlay::LINGER);
+        } else {
+            self.after(Tick::Swell, crate::overlay::WATCH);
+        }
+    }
+    /// Is the pill at the top of that screen all there, or only a line?
+    pub fn crowd(&mut self, n: usize) {
+        self.swell(n);
+        let s = &self.screens[n];
+        let id = s.m.id;
+        // Called back, it stays until the pointer has left it.
+        if self.peek == Some(id) {
+            let near = self.depth_from_top(s).is_some_and(|(x, y)| y < 80.0 && x.abs() < 220.0);
+            if near {
+                self.after(Tick::Look, 400);
+            } else {
+                self.peek = None;
+            }
+        }
+        let st = &self.st;
+        let used = st.swollen.is_some_and(|w| w.monitor == id)
+            || self.ears.turn.is_some()
+            || st.speaking.is_some()
+            || st.confirm.is_some()
+            || self.shown.panel.as_ref().is_some_and(|p| p.monitor == id)
+            || self.shown.menu.as_ref().is_some_and(|p| p.monitor == id);
+        let told = matches!(st.pill(), Pill::Volume | Pill::Mic | Pill::Toast | Pill::Shot | Pill::Code | Pill::Due);
+        let thin = crate::overlay::thin(crate::overlay::Crowd { under: self.crowned.contains(&id), peeked: self.peek == Some(id), told, used });
+        if self.screens[n].thin != thin {
+            self.screens[n].thin = thin;
+            self.dirty |= topic::VIEW;
+        }
+    }
+    /// The pointer from the middle of the top edge of that screen, in units of the interface.
+    fn depth_from_top(&self, s: &Overlay) -> Option<(f32, f32)> {
+        let (x, y) = self.pointer();
+        (util::monitor_at(x, y) == s.m.id).then(|| ((x - s.m.x - s.m.w / 2) as f32 / s.scale, (y - s.m.y) as f32 / s.scale))
     }
     /// Has the pill something to say that is worth coming out for? Over a video only the volume is, and an alarm that
     /// rings: nobody should have to look for the way to end it.
@@ -1898,7 +2055,7 @@ impl App {
         });
         let fresh = self.panel() != Some(&what);
         let was = std::mem::take(&mut self.soft);
-        self.ears.meek = self.called(&what);
+        self.ears.meek = self.called(&what) || self.ears.unasked;
         if !self.ears.meek {
             self.stay();
         }
@@ -2435,6 +2592,7 @@ impl App {
         self.unsaved.config = true;
         self.after(Tick::Save, 400);
         smooth_core::who::set(now.ai.maker);
+        self.mind.settings_changed(&was, &now);
         if was.look != now.look || was.general.language != now.general.language {
             if was.look.font != now.look.font {
                 self.gfx.shared.set_family(&now.look.font);
@@ -2445,7 +2603,7 @@ impl App {
             }
             self.after(Tick::Restyle, 25);
         }
-        if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
+        if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.pill_top != now.bar.pill_top || was.bar.all_screens != now.bar.all_screens {
             let open = self.shown.panel.clone();
             self.start_over();
             // Stay in the settings while trying things out.
@@ -2576,6 +2734,9 @@ impl App {
         keys::stop();
         tray::stop();
         self.screens.clear();
+        // Before the graphics card is let go, or the program ends with a crash.
+        self.looks_close();
+        crate::orb::forget();
         if !self.run.trial {
             taskbar::give_back(Duration::from_secs(2));
         }

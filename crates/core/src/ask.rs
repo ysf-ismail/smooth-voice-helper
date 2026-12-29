@@ -684,7 +684,7 @@ mod tests {
         for text in [
             "what is the weather",
             "What is 2 & 2?",
-            "what's the time in Cairo",
+            "what's the time in Lisbon",
             "how do I make an invoice",
             "can you explain this",
             "please write an email",

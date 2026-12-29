@@ -666,6 +666,12 @@ pub fn minimize(h: isize) {
         }
     }
 }
+/// Ask a window to close. A program with unsaved work asks about it by itself.
+pub fn quit(h: isize) {
+    unsafe {
+        let _ = PostMessageW(Some(hwnd(h)), WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+}
 pub fn close(h: isize) {
     unsafe {
         let _ = PostMessageW(Some(hwnd(h)), WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0));

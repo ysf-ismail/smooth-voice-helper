@@ -253,3 +253,112 @@ fn every_state_of_the_bar_stays_on_its_strip() {
         }
     });
 }
+
+/// The upper part of a screen with the pill at the top and the rest of the bar at the bottom: `top-rest`, `top-song`,
+/// `top-hear`, `top-think`, `top-work`, `top-speak`, `top-done`, `top-trouble`, `top-yes` (with Ask open below), `top-thin`.
+fn top(gfx: &Rc<Gfx>, st: &mut State, mut mode: &str, wall: &Bitmap, soft: &Bitmap, scale: f32) -> Pixels {
+    (st.cfg.bar.pill_top, st.accent) = (true, rgb(0x4ade80));
+    st.pal = Palette::new(st.pal.dark, st.accent, st.cfg.look.tint);
+    st.cfg.bar.order = vec![Island::Claude, Island::Apps, Island::Pill, Island::Status, Island::Memory];
+    let song = st.track.take();
+    (st.code, st.toast, st.shot, st.timer) = (None, None, None, None);
+    (st.due, st.events, st.agents) = (vec![], vec![], None);
+    let job = |answer| Job { id: 1, said: "Compare the two ferries".into(), since: Instant::now(), step: "Opening Spotify".into(), answer, seen: false };
+    st.work = vec![];
+    if let Some(m) = mode.strip_prefix("large ") {
+        st.swollen = Some(Swollen { monitor: 1, orb: smooth_core::orb::large(scale) });
+        (st.now, mode) = (st.now.div_euclid(60) * 60 + if m == "greet" { 15 } else { 0 }, m);
+    }
+    match mode {
+        "long" => st.speaking = Some("Your next appointment is the dentist at seven in the evening, and after that there is one more letter to finish before you go to bed tonight".into()),
+        "song" => st.track = song.map(|mut t| {
+            t.playing = true;
+            t
+        }),
+        "hear" => st.ear = Ear::On,
+        "think" => st.brain = Brain::Thinking(Instant::now()),
+        "work" => st.work = vec![job(None)],
+        "speak" => st.speaking = Some("Your train goes at 7:00".into()),
+        "done" => st.work = vec![job(Some(Ok("Done: timer set for 20 minutes".into())))],
+        "trouble" => st.work = vec![job(Some(Err(smooth_platform::brain::Trouble::Offline)))],
+        "yes" => {
+            ask(st, "");
+            st.results = vec![Hit { title: "Restart the laptop?".into(), sub: "Say yes, click, or press Enter".into(), icon: IconRef::Glyph(g::POWER), act: Act::None, kind: "Claude", more: vec![], score: 0 }];
+            st.confirm = Some(Confirm { acts: vec![], title: "Restart".into(), by: st.by, voice: None, aloud: true, prior: None, left: None });
+        }
+        _ => {}
+    }
+    let (w, h) = ((1920.0 / scale).round(), (if mode == "yes" { 700.0 } else { 360.0 } / scale).round());
+    let mut ctx = Ctx { apps: 10, monitor: 1, w, h: (1080.0 / scale).round() };
+        let (pw, ph) = ((w * scale) as u32, (h * scale) as u32);
+    let bgra = gfx
+        .offscreen(pw, ph, scale, |p| {
+            let screen = rect(0.0, 0.0, ctx.w, ctx.h);
+            p.image_through(wall, screen, p.area(), 0.0, 1.0);
+            let mut places = layout::islands(st, &gfx.shared, &mut ctx, None);
+            // The bar belongs to the bottom of the whole screen, of which only the upper part is here.
+            places.retain(|i| i.0 == Island::Pill);
+            for (i, r) in places {
+                if mode == "thin" {
+                    // A window that fills the screen, with its title bar.
+                    p.fill(rect(0.0, 0.0, w, h), 0.0, rgb(0xfafafa));
+                    p.fill(rect(0.0, 0.0, w, 36.0), 0.0, rgb(0xe6e8eb));
+                    let line = rect(((w - crate::overlay::LINE.0) / 2.0).round(), 0.0, crate::overlay::LINE.0, crate::overlay::LINE.1);
+                    view(p, st, ctx, &What::Line, line);
+                    continue;
+                }
+                let what = What::Island(i);
+                glass(p, &look::skin(st, &what, false), st.pal.dark, Some(soft), screen, r, views::radius(&what, r.h));
+                view(p, st, ctx, &what, r);
+                if mode == "yes" {
+                    let s = views::size(st, &gfx.shared, ctx, &What::Ask);
+                    let a = layout::above(st, ctx, r, s, 10.0);
+                    glass(p, &look::skin(st, &What::Ask, false), st.pal.dark, Some(soft), screen, a, views::radius(&What::Ask, a.h));
+                    view(p, st, ctx, &What::Ask, a);
+                }
+            }
+        })
+        .unwrap();
+    Pixels { w: pw, h: ph, bgra }
+}
+
+const TOP_MODES: [&str; 17] = ["rest", "song", "hear", "think", "work", "speak", "done", "trouble", "yes", "thin", "large rest", "large greet", "large song", "large hear", "large work", "large speak", "large long"];
+
+/// The pill at the top over a dark and a light wallpaper, at 100 % and 150 %. It is drawn without SMOOTH_PICTURES too, so
+/// that nothing in it can break unseen; only then it is not saved.
+#[test]
+fn the_pill_at_the_top_can_be_looked_at() {
+    tests::drawing(|gfx| {
+        let out = std::env::var("SMOOTH_PICTURES").ok().filter(|v| !v.is_empty());
+        let paper = |colour: &dyn Fn(u32, u32) -> [u8; 3]| {
+            let (w, h) = (480u32, 270u32);
+            let bgra: Vec<u8> = (0..w * h)
+                .flat_map(|n| {
+                    let [r, g, b] = colour(n % w, n / w);
+                    [b, g, r, 255]
+                })
+                .collect();
+            Pixels { w, h, bgra }
+        };
+        // Dark green waves, and nearly white: the worst that can lie behind it.
+        let dark = paper(&|x, y| {
+            let k = (((x as f32 / 70.0).sin() * 30.0 + y as f32) / 18.0).sin() * 0.5 + 0.5;
+            [4, (30.0 + 90.0 * k) as u8, (22.0 + 60.0 * k) as u8]
+        });
+        let light = paper(&|_, y| [236, 240, 244 - (y / 30) as u8]);
+        for (name, picture) in [("dark", dark), ("light", light)] {
+            let mut soft = picture.clone();
+            soft.behind_glass(true);
+            let (wall, soft) = (Bitmap::new(picture.w, picture.h, picture.bgra), Bitmap::new(soft.w, soft.h, soft.bgra));
+            for scale in [1.0_f32, 1.5] {
+                for mode in TOP_MODES {
+                    let mut st = demo(true, None, Some(GREEN));
+                    let p = top(&gfx, &mut st, mode, &wall, &soft, scale);
+                    let Some(out) = &out else { continue };
+                    let file = format!("{mode}, {name}, {}.png", (scale * 100.0) as u32);
+                    os::image::save_png(&Path::new(out).join(file), &p).unwrap();
+                }
+            }
+        }
+    });
+}

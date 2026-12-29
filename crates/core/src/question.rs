@@ -9,6 +9,8 @@ pub enum Question {
     Date(Day),
     Battery,
     Weather(Day),
+    /// When the sun rises (`true`) or sets.
+    Sun(Day, bool),
     Song,
     Volume,
     Timer,
@@ -41,9 +43,20 @@ const DAILY: &[(fn(Day) -> Question, &[&str])] = &[
     (Question::Weather, &["whats the weather", "whats the weather like", "what is the weather", "what is the weather like", "hows the weather", "how is the weather", "how is the weather looking", "hows the weather looking", "whats the weather going to be", "whats the weather going to be like", "whats the weather gonna be", "whats the weather gonna be like", "whats the forecast", "whats the temperature", "what is the temperature", "how hot is it", "how cold is it", "how warm is it"]),
     (Question::Weather, &["will it rain", "is it going to rain", "is it gonna rain", "is it raining", "does it rain", "do i need an umbrella"]),
     (Question::Weather, &["الجو عامل ايه", "الجو ايه", "الجو عامل ازاي", "الجو ازاي", "اخبار الجو", "اخبار الجو ايه", "الجو هيبقي عامل ايه", "الجو هيكون عامل ايه", "الجو هيبقي ايه", "ايه اخبار الجو", "هتمطر", "الدنيا هتمطر", "الدنيا بتمطر", "الطقس ايه", "الطقس عامل ايه", "درجه الحراره كام"]),
+    (|d| Question::Sun(d, true), &["sunrise", "sunrise time", "the sunrise time", "when is sunrise", "when is the sunrise", "when is the sunrise time", "what time is sunrise", "what time is the sunrise", "whats the sunrise time", "what is the sunrise time", "what time does the sun rise", "when does the sun rise", "when will the sun rise", "what time is sunrise at"]),
+    (|d| Question::Sun(d, false), &["sunset", "sunset time", "the sunset time", "when is sunset", "when is the sunset", "when is the sunset time", "what time is sunset", "what time is the sunset", "whats the sunset time", "what is the sunset time", "what time does the sun set", "when does the sun set", "when will the sun set", "what time is sunset at"]),
+    (|d| Question::Sun(d, true), &["الشروق امتي", "الشروق الساعه كام", "الشمس هتطلع امتي", "الشمس بتطلع امتي", "الشمس هتطلع الساعه كام", "ميعاد الشروق", "ميعاد الشروق ايه"]),
+    (|d| Question::Sun(d, false), &["الغروب امتي", "الغروب الساعه كام", "الشمس هتغرب امتي", "الشمس بتغرب امتي", "الشمس هتغرب الساعه كام", "ميعاد الغروب", "ميعاد الغروب ايه"]),
     (Question::Agenda, &["what do i have", "what do i have on", "what do i have planned", "whats on my calendar", "what is on my calendar", "what do i have on my calendar", "what am i doing", "whats on my schedule", "whats my schedule", "do i have anything", "do i have anything on", "whats on my to-do list", "whats on my list", "whats my day like"]),
     (Question::Agenda, &["عندي ايه", "انا عندي ايه", "عندي مواعيد ايه", "عندي حاجه", "ورايا ايه", "انا ورايا ايه", "مواعيدي ايه"]),
 ];
+/// Whether what he said has to do with the weather, the sun or where he is. Only then are the town and its weather told to
+/// the helper.
+pub fn about_outside(said: &str) -> bool {
+    const PARTS: &[&str] = &["weather", "forecast", "temperature", "degrees", "rain", "umbrella", "sunrise", "sunset", "sunny", "outside", "jacket", "hoodie", "wear", "cold", "warm", "windy", "الجو", "الطقس", "مطر", "تمطر", "بتمطر", "الشمس", "شروق", "غروب", "برد", "الحر", "حرارة", "البس", "هلبس", "بره"];
+    const WHOLE: &[&str] = &["sun", "hot", "wind", "dark", "city", "where", "حر", "فين"];
+    said.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| WHOLE.contains(&w) || PARTS.iter().any(|p| w.starts_with(p) || (!p.is_ascii() && w.ends_with(p))))
+}
 /// "Weather tomorrow", but not "weather", which is the name of a panel.
 const WITH_A_DAY: &[&str] = &["weather", "the weather", "الجو", "الطقس"];
 
@@ -161,6 +174,22 @@ fn sum(text: &str) -> Option<Question> {
 mod tests {
     use super::*;
     use crate::deed;
+    #[test]
+    fn the_sun() {
+        for t in ["When is the sunrise time?", "when is sunrise", "Hey Claude, what time does the sun rise?", "الشروق امتى؟"] {
+            assert_eq!(read(t), Some(Question::Sun(Day::Today, true)), "{t}");
+        }
+        assert_eq!(read("when is sunset tomorrow"), Some(Question::Sun(Day::Tomorrow, false)));
+    }
+    #[test]
+    fn what_is_about_outside() {
+        for t in ["should I take a jacket?", "is it too hot to run today", "what should i wear", "when is the sunrise time", "الجو عامل ايه", "هلبس ايه"] {
+            assert!(about_outside(t), "{t}");
+        }
+        for t in ["open brave", "what did I do on Sunday", "play my hotel playlist", "who wrote this window", "tell Robin I will be late", "كلم احمد"] {
+            assert!(!about_outside(t), "{t}");
+        }
+    }
     #[test]
     fn sums() {
         for (t, want) in [

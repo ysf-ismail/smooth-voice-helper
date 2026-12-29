@@ -48,7 +48,15 @@ pub struct Cargo {
 }
 
 /// Which island a panel grows out of, if it does.
-pub fn grows_from(w: &What) -> Option<Island> {
+pub fn grows_from(st: &State, monitor: isize, w: &What) -> Option<Island> {
+    match belongs_to(w) {
+        // Under the pill that stands at the top the panel opens, and the pill stays.
+        Some(Island::Pill) if layout::pill_on_top(st, monitor) => None,
+        i => i,
+    }
+}
+/// The island a panel is opened from.
+pub fn belongs_to(w: &What) -> Option<Island> {
     match w {
         What::Home | What::Start | What::Ask | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
         What::Quick(_) => Some(Island::Status),
@@ -69,6 +77,61 @@ pub enum Side {
     Panel,
     /// Nothing at all, and the window is gone too.
     Gone,
+}
+
+/// The line the pill at the top shrinks to, in units of the interface.
+pub const LINE: (f32, f32) = (120.0, 4.0);
+/// What decides about whether it is one.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Crowd {
+    /// A window lies where the pill would be.
+    pub under: bool,
+    /// The pointer has rested on the line.
+    pub peeked: bool,
+    /// Something has come in: a message, a code, a screenshot, a reminder, the volume.
+    pub told: bool,
+    /// The microphone is open, something is said or asked, or a panel or menu of it is open.
+    pub used: bool,
+}
+/// It only gets out of the way of a window, and only while it has nothing to show and nobody wants it.
+pub fn thin(c: Crowd) -> bool {
+    c.under && !(c.peeked || c.told || c.used)
+}
+
+/// So long the pointer may be off the large pill before it shrinks again, and so often it is looked whether it still is there.
+pub const LINGER: Duration = Duration::from_millis(280);
+pub const WATCH: u64 = 300;
+/// What decides about whether the pill at the top, once it has grown under the pointer, stays large.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Touching {
+    /// The pointer is on it.
+    pub over: bool,
+    /// A button is held, or its menu is open: it waits for the end of that.
+    pub held: bool,
+    /// Something takes its place, or it has no business there: a panel, a screenshot, a game, a film.
+    pub barred: bool,
+}
+/// Whether it stays, and since when the pointer has been away. `left`: what this said the last time.
+pub fn stays(t: Touching, left: Option<Instant>, now: Instant) -> (bool, Option<Instant>) {
+    match left {
+        _ if t.barred => (false, None),
+        _ if t.over || t.held => (true, None),
+        Some(since) if now.saturating_duration_since(since) >= LINGER => (false, None),
+        since => (true, since.or(Some(now))),
+    }
+}
+/// Whether a point is on the pill, counted from the middle of the upper edge of the screen. What is between it and the edge
+/// belongs to it, and a little around it too, because it moves under the pointer.
+pub fn within(pill: Rect, (x, y): (f32, f32)) -> bool {
+    const AROUND: f32 = 6.0;
+    x.abs() <= pill.w / 2.0 + AROUND && y <= pill.bottom() + AROUND
+}
+
+/// The Snipping Tool lays a window over the whole screen while it takes a picture or a film. Nothing of it is seen, and
+/// what is to be in the picture is the pill as it was.
+pub fn films(exe: &str) -> bool {
+    let name = exe.rsplit(['/', '\\']).next().unwrap_or(exe);
+    ["SnippingTool.exe", "ScreenClippingHost.exe"].iter().any(|n| name.eq_ignore_ascii_case(n))
 }
 
 /// What decides about that.
@@ -115,6 +178,8 @@ pub struct Shown {
 
 /// The rows that are looked at, from the bar on: above the shadows of the islands, still in the last line of a window.
 const FOOT: (f32, f32) = (13.0, 21.0);
+/// So far the colour of a window goes on over its own last rows, in pixels. Browsers end in a grey line there.
+const OVER: i32 = 2;
 
 /// The layers of a screen, from the top.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,6 +237,8 @@ pub struct Overlay {
     held: Option<Held>,
     region: Vec<(i32, i32, i32, i32, i32)>,
     pub side: Side,
+    /// The pill at the top is only a line.
+    pub thin: bool,
     /// The pill is out without the others, so it takes the middle of the screen.
     alone: bool,
     /// What was out of sight goes to its new place unseen.
@@ -241,6 +308,7 @@ impl Overlay {
             held: None,
             region: vec![],
             side: Side::Here,
+            thin: false,
             alone: false,
             unseen: false,
             kept_off: false,
@@ -318,7 +386,9 @@ impl Overlay {
             Edge::Bottom => (self.ctx.h - layout::STRIP - FOOT.1, self.ctx.h - layout::STRIP - FOOT.0),
             Edge::Top => (layout::STRIP + FOOT.0, layout::STRIP + FOOT.1),
         };
-        let grown = self.bar.iter().filter(|(i, s)| s.rect.h > look::of(st).pill + 0.5 || near && st.cfg.bar.magnify && *i == Island::Apps).map(|b| &b.1);
+        // The one at the top grows far away from there.
+        let up_there = |i: Island| i == Island::Pill && layout::pill_on_top(st, self.m.id);
+        let grown = self.bar.iter().filter(|(i, s)| !up_there(*i) && (s.rect.h > look::of(st).pill + 0.5 || near && st.cfg.bar.magnify && *i == Island::Apps)).map(|b| &b.1);
         let above = [&self.pop, &self.sheet, &self.menu, &self.tip, &self.cargo].into_iter().flatten().chain(self.leaving.iter().map(|l| &l.0)).filter(|s| s.rect.y - SHADOW < y1 && s.rect.bottom() + SHADOW > y0);
         grown.chain(above).map(|s| ((s.rect.x - SHADOW) / self.ctx.w, (s.rect.right() + SHADOW) / self.ctx.w)).collect()
     }
@@ -366,9 +436,17 @@ impl Overlay {
     pub fn backed(&self) -> bool {
         self.backed.is_some()
     }
+    /// What the colours of a window cover: the strip, and the line it ends with.
+    fn floor_at(&self, st: &State) -> (i32, i32, i32, i32) {
+        let (l, t, r, b) = self.kept(st);
+        match st.cfg.bar.edge {
+            Edge::Bottom => (l, t - OVER, r, b),
+            Edge::Top => (l, t, r, b + OVER),
+        }
+    }
     /// Paint the light, unless it is there already.
     fn lay(&mut self, st: &State) -> Result<()> {
-        let (l, t, r, b) = self.kept(st);
+        let (l, t, r, b) = self.floor_at(st);
         let (w, h, top) = (r - l, b - t, st.cfg.bar.edge == Edge::Top);
         let now = (st.pal.accent, (w, h), top, self.gfx.generation());
         if self.lit == Some(now) {
@@ -400,7 +478,7 @@ impl Overlay {
             return Ok(Some(t));
         }
         self.lay(st)?;
-        let (_, t, _, b) = self.kept(st);
+        let (_, t, _, b) = self.floor_at(st);
         let (h, bright) = ((b - t) as usize, aurora::bright(&g));
         let p = aurora::floor(&g, h, st.cfg.bar.edge == Edge::Top);
         self.aurora.ground(&*Bitmap::new(g.len() as u32, h as u32, p), motion.melt())?;
@@ -411,6 +489,18 @@ impl Overlay {
             self.aurora.flow(motion.drift())?;
         }
         Ok(None)
+    }
+
+    /// Where the pill at the top stands when it is all there, on the desktop: `left, top, right, bottom`. `None`: it is not
+    /// on this screen.
+    pub fn crown(&self, st: &State) -> Option<(i32, i32, i32, i32)> {
+        if !layout::pill_on_top(st, self.m.id) {
+            return None;
+        }
+        let (w, h) = views::bar::at_rest(st, &self.gfx.shared, self.ctx, Island::Pill);
+        let k = |v: f32| (v * self.scale).round() as i32;
+        let x = self.m.x + self.m.w / 2;
+        Some((x - k(w) / 2, self.m.y + k(layout::TOP), x + k(w) / 2, self.m.y + k(layout::TOP + h)))
     }
 
     /// Keep maximised windows off the bar.
@@ -439,12 +529,16 @@ impl Overlay {
         let sh = self.gfx.shared.clone();
         let mine = |p: &Option<Panel>| p.clone().filter(|p| p.monitor == self.m.id);
         let (panel, menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or_else(|| mine(&shown.tip)));
-        let grown = panel.as_ref().and_then(|p| Some((grows_from(&p.what)?, views::size(st, &sh, self.ctx, &p.what))));
+        let grown = panel.as_ref().and_then(|p| Some((grows_from(st, self.m.id, &p.what)?, views::size(st, &sh, self.ctx, &p.what))));
         let mut places = layout::islands(st, &sh, &mut self.ctx, grown);
         if self.alone {
             if let Some(p) = places.iter_mut().find(|p| p.0 == Island::Pill) {
                 p.1.x = ((self.ctx.w - p.1.w) / 2.0).round();
             }
+        }
+        let thin = self.thin && layout::pill_on_top(st, self.m.id);
+        if let Some(p) = places.iter_mut().find(|p| thin && p.0 == Island::Pill) {
+            p.1 = rect(((self.ctx.w - LINE.0) / 2.0).round(), 0.0, LINE.0, LINE.1);
         }
         if let Some((i, x)) = shown.held {
             if let Some(p) = places.iter_mut().find(|p| p.0 == i) {
@@ -464,15 +558,18 @@ impl Overlay {
         // What goes wrong on one island must not take the others along: Start is one of them.
         let mut trouble = None;
         for (i, r) in &places {
-            let what = panel.as_ref().map(|p| &p.what).filter(|w| grows_from(w) == Some(*i)).cloned().unwrap_or(What::Island(*i));
+            let what = panel.as_ref().map(|p| &p.what).filter(|w| grows_from(st, self.m.id, w) == Some(*i)).cloned().unwrap_or(if thin && *i == Island::Pill { What::Line } else { What::Island(*i) });
             match old.iter().position(|b| b.0 == *i) {
                 Some(k) => {
                     let (_, mut s) = old.remove(k);
                     let held = shown.held.is_some_and(|h| h.0 == *i);
                     let opens = matches!(s.what, What::Island(_)) && !matches!(what, What::Island(_));
+                    // The pill under the pointer.
+                    let swells = s.swells(&cx, &what, *r);
                     // Growing swings a little, going back does not.
                     let spring = match panel {
                         _ if held || unseen => None,
+                        _ if swells => s.swell(motion, *r),
                         None if row => motion.stretch(),
                         None if r.w <= s.rect.w && r.h <= s.rect.h => motion.retreat(),
                         _ => motion.panel(),
@@ -494,6 +591,8 @@ impl Overlay {
                     self.bar.push((*i, s));
                 }
                 None => {
+                    // The one at the top hangs from its upper edge.
+                    let edge = if *i == Island::Pill && layout::pill_on_top(st, self.m.id) { (0.5, 0.0) } else { edge };
                     let s = match Surface::new(&cx, &self.style, size, &what, *r, edge) {
                         Ok(s) => s,
                         Err(e) => {
@@ -526,7 +625,7 @@ impl Overlay {
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
 
         // What floats: at most one popover, one sheet, one menu, one tooltip.
-        let floating = |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| grows_from(&p.what).is_none() && in_the_middle(&p.what) == sheet);
+        let floating = |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| grows_from(st, self.m.id, &p.what).is_none() && in_the_middle(&p.what) == sheet);
         let apps = places.iter().find(|i| i.0 == Island::Apps && st.cfg.bar.magnify).map(|i| i.1);
         let rect_of = |p: &Panel| {
             let s = views::size(st, &sh, cx.ctx, &p.what);
@@ -548,6 +647,9 @@ impl Overlay {
                 }
                 (None, Some(p)) => {
                     let r = rect_of(&p);
+                    // What hangs under the pill grows out of its own top edge.
+                    let hangs = layout::pill_on_top(st, self.m.id) && belongs_to(&p.what) == Some(Island::Pill);
+                    let (anchor, bottom) = if hangs && anchor == edge { ((0.5, 0.0), false) } else { (anchor, bottom) };
                     let s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
                     self.panels.Children()?.InsertAtTop(&s.glass.root)?;
                     let at = match &p.what {
@@ -655,7 +757,8 @@ impl Overlay {
     /// The open popover and what is between it and the edge, on the desktop.
     pub fn nest(&self, st: &State) -> Option<Rect> {
         let r = self.pop.as_ref()?.rect;
-        let r = if st.cfg.bar.edge == Edge::Bottom { rect(r.x, r.y, r.w, self.ctx.h - r.y) } else { rect(r.x, 0.0, r.w, r.bottom()) };
+        let up = st.cfg.bar.edge == Edge::Bottom && !(layout::pill_on_top(st, self.m.id) && r.y < self.ctx.h / 2.0);
+        let r = if up { rect(r.x, r.y, r.w, self.ctx.h - r.y) } else { rect(r.x, 0.0, r.w, r.bottom()) };
         Some(px(r, self.scale).offset(self.m.x as f32, self.m.y as f32))
     }
     /// Live pictures of windows belong to the compositor, not to our glass, so they are placed by hand.
@@ -708,6 +811,9 @@ impl Overlay {
                 Edge::Bottom => rect(x, r.y, w, self.ctx.h - r.y),
                 Edge::Top => rect(x, 0.0, w, r.bottom()),
             };
+        }
+        if i == Island::Pill && layout::pill_on_top(st, self.m.id) {
+            return rect(r.x, 0.0, r.w, r.cy());
         }
         match st.cfg.bar.edge {
             Edge::Bottom => rect(r.x, r.cy(), r.w, self.ctx.h - r.cy()),
@@ -804,6 +910,9 @@ impl Overlay {
         for s in self.bar.iter().map(|b| &b.1).chain(&self.pop).filter(|s| s.what == What::Ask) {
             s.page.levels(v, time);
         }
+        for s in self.bar.iter().map(|b| &b.1).chain(&self.pop) {
+            s.page.voice(v);
+        }
     }
     pub fn has_wave(&self) -> bool {
         self.bar.iter().any(|b| self.side.shows(b.0) && b.1.page.has_wave())
@@ -815,6 +924,8 @@ impl Overlay {
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         let x = from.unwrap_or(self.ctx.w / 2.0);
         let dy = if st.cfg.bar.edge == Edge::Bottom { 76.0 } else { -76.0 } * self.scale;
+        // The pill at the top goes over the other edge.
+        let toward = |i: Island, dy: f32| if i == Island::Pill && layout::pill_on_top(st, self.m.id) { -dy } else { dy };
         // The pill alone comes out from below itself.
         let far = |r: Rect| if self.alone { 0.0 } else { (r.x - x).max(x - r.right()).max(0.0) };
         let list: Vec<_> = self.bar.iter().filter_map(|(i, s)| Some((*i, s, &self.carriers.iter().find(|c| c.0 == *i)?.1, which(*i)?))).collect();
@@ -831,12 +942,12 @@ impl Overlay {
                 }
                 // What grows from less swings further, so the place of the pointer stands out.
                 let near = (1.0 - f / 600.0).max(0.0);
-                c.enter(Away { x: pull, y: dy, scale: 0.66 - 0.36 * near }, motion.emerge(near), after, motion.content_out())
+                c.enter(Away { x: pull, y: toward(i, dy), scale: 0.66 - 0.36 * near }, motion.emerge(near), after, motion.content_out())
             } else {
                 // The furthest go first, the last one is where the pointer was.
                 let after = motion.wave((last - f) * 0.4);
                 longest = longest.max(after);
-                c.leave(Away { x: pull * 0.6, y: dy, scale: 0.72 }, motion.sink(), after, motion.popover())
+                c.leave(Away { x: pull * 0.6, y: toward(i, dy), scale: 0.72 }, motion.sink(), after, motion.popover())
             };
         }
         longest + motion.popover()
@@ -896,7 +1007,8 @@ impl Overlay {
         let _ = s.light(st, up, motion.point(l.point));
         // Among the programs it is the icon under the pointer that comes up.
         if i != Island::Apps {
-            let dy = if st.cfg.bar.edge == Edge::Bottom { -l.rise } else { l.rise } * self.scale;
+            let up_there = i == Island::Pill && layout::pill_on_top(st, self.m.id);
+            let dy = if st.cfg.bar.edge == Edge::Bottom && !up_there { -l.rise } else { l.rise } * self.scale;
             let _ = s.glass.lift(if up && !motion.reduced { dy.round() } else { 0.0 }, motion.rise());
         }
     }
@@ -1040,6 +1152,48 @@ impl Drop for Overlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn taking_a_picture_of_the_screen_does_not_shrink_the_pill() {
+        assert!(films(r"C:\Program Files\WindowsApps\Microsoft.ScreenSketch_11\SnippingTool\SnippingTool.exe"));
+        assert!(films("screenclippinghost.EXE"));
+        for other in ["", r"C:\x\brave.exe", r"C:\SnippingTool.exe\game.exe", "NotSnippingTool.exe"] {
+            assert!(!films(other), "{other}");
+        }
+    }
+    #[test]
+    fn a_line_only_while_a_window_is_under_it_and_nothing_wants_it() {
+        let under = Crowd { under: true, ..Default::default() };
+        assert!(thin(under));
+        assert!(!thin(Crowd { under: false, ..under }));
+        for c in [Crowd { peeked: true, ..under }, Crowd { told: true, ..under }, Crowd { used: true, ..under }] {
+            assert!(!thin(c), "{c:?}");
+        }
+    }
+    #[test]
+    fn the_large_pill_waits_a_moment_before_it_shrinks() {
+        let zero = Instant::now();
+        let at = |ms| zero + Duration::from_millis(ms);
+        let (over, off) = (Touching { over: true, ..Default::default() }, Touching::default());
+        assert_eq!(stays(over, None, zero), (true, None));
+        // Off it: not at once, and the moment does not start again with every look.
+        assert_eq!(stays(off, None, zero), (true, Some(zero)));
+        assert_eq!(stays(off, Some(zero), at(279)), (true, Some(zero)));
+        assert_eq!(stays(off, Some(zero), at(280)), (false, None));
+        // Back in time, all is forgotten.
+        assert_eq!(stays(over, Some(zero), at(270)), (true, None));
+        assert_eq!(stays(over, Some(zero), at(900)), (true, None));
+        // A menu of it, or a button that is held.
+        assert_eq!(stays(Touching { held: true, ..off }, Some(zero), at(900)), (true, None));
+        // What comes in its place does not wait.
+        assert_eq!(stays(Touching { barred: true, held: true, ..over }, None, zero), (false, None));
+    }
+    #[test]
+    fn the_strip_above_the_pill_belongs_to_it() {
+        let pill = rect(860.0, 8.0, 200.0, 48.0);
+        for (at, on) in [((0.0, 0.0), true), ((-100.0, 0.0), true), ((104.0, 55.0), true), ((0.0, 58.0), true), ((110.0, 20.0), false), ((0.0, 70.0), false)] {
+            assert_eq!(within(pill, at), on, "{at:?}");
+        }
+    }
     #[test]
     fn the_bar_leaves_only_when_nobody_needs_it() {
         let away = Scene { away: true, ..Default::default() };

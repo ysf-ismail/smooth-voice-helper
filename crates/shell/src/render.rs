@@ -458,6 +458,9 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         for s in &out.sprites {
             draw_sprite(p, &st.pal, &s.draw, s.r);
         }
+        if let Some((r, o, c)) = out.orb {
+            crate::orb::paint(p, r, o, c);
+        }
         if let Some((r, c)) = out.wave {
             for i in 0..5 {
                 let h = r.h * [0.45, 0.8, 1.0, 0.6, 0.3][i];
@@ -701,7 +704,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let ev = |t: &str, place: &str, d: i64, m: i64, len: i64| Event { title: t.into(), place: place.into(), start: day.add(d).at(m), end: day.add(d).at(m + len), all_day: false };
     st.events = vec![ev("Design review", "Small room", 0, 990, 45), ev("Dinner with Ola", "", 0, 1140, 90), ev("Dentist", "", 2, 600, 30), ev("Release day", "", 4, 540, 60)];
     st.own = vec![OwnEvent { title: "Call the bank".into(), start: day.at(17 * 60 + 30) }];
-    st.weather = Some(Weather {
+    st.weather = Some(Weather { sun: vec![],
         temp: 17.0,
         feels: 15.4,
         wind: 14.0,
@@ -734,7 +737,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
 #[path = "pictures.rs"]
 mod pictures;
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use smooth_compose::parts::{Glow, Wave};
     use smooth_core::config::Edge;
@@ -748,6 +751,60 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+    #[test]
+    fn the_orb_leaves_nothing_on_the_graphics_card() {
+        use smooth_core::orb::{Orb, COLS, FRAMES};
+        drawing(|gfx| {
+            let sheet = crate::orb::pictures(Orb::Hear, Color::WHITE).unwrap();
+            let reel = smooth_compose::parts::Reel::new(&gfx, rect(0.0, 0.0, 28.0, 28.0), &sheet, FRAMES, COLS, 0, Some((30, None))).unwrap();
+            drop(reel);
+            assert_eq!(Rc::strong_count(&sheet), 2, "one here, one kept for the next time");
+            crate::orb::forget();
+            assert_eq!(Rc::strong_count(&sheet), 1);
+        });
+    }
+    /// The large pill has the buttons of the small one, and all of them are on it.
+    #[test]
+    fn the_large_pill_keeps_the_buttons_for_the_music() {
+        drawing(|gfx| {
+            let mut st = demo(true, None, None);
+            let ctx = Ctx { apps: 0, monitor: 1, w: 1920.0, h: 1080.0 };
+            (st.cfg.bar.pill_top, st.code, st.toast, st.shot, st.timer) = (true, None, None, None, None);
+            (st.due, st.events, st.work, st.agents) = (vec![], vec![], vec![], None);
+            let what = What::Island(Island::Pill);
+            let drawn = |st: &State| {
+                let (w, h) = views::size(st, &gfx.shared, ctx, &what);
+                let mut out = Out::default();
+                gfx.offscreen(w as u32, h as u32, 1.0, |p| out = view(p, st, ctx, &what, rect(0.0, 0.0, w, h))).unwrap();
+                assert!(out.spots.iter().all(|s| s.r.x >= 0.0 && s.r.y >= 0.0 && s.r.right() <= w && s.r.bottom() <= h));
+                (out, w)
+            };
+            let labels = |o: &Out| o.spots.iter().map(|s| s.label.clone()).collect::<Vec<_>>();
+            let small = drawn(&st).0;
+            assert_eq!(small.spots.len(), 4, "the pill and three buttons: {:?}", labels(&small));
+            st.swollen = Some(Swollen { monitor: 1, orb: 160.0 });
+            let (large, w) = drawn(&st);
+            assert_eq!(labels(&large), labels(&small));
+            let orb = large.orb.unwrap().0;
+            assert!(orb.w == 160.0 && (orb.cx() - w / 2.0).abs() < 1.0);
+            // They stand under the orb, not on it.
+            assert!(large.spots[1..].iter().all(|s| s.r.y > orb.bottom() - 14.0), "{orb:?}");
+        });
+    }
+    #[test]
+    fn the_orb_can_travel() {
+        use smooth_core::orb::{Orb, COLS, FRAMES};
+        drawing(|gfx| {
+            let sheet = crate::orb::pictures(Orb::Hear, Color::WHITE).unwrap();
+            let (small, large) = (rect(6.0, 5.0, 38.0, 38.0), rect(90.0, 0.0, 160.0, 160.0));
+            let reel = smooth_compose::parts::Reel::new(&gfx, large, &sheet, FRAMES, COLS, 0, Some((30, None))).unwrap();
+            for on in [smooth_motion::Motion::default().panel(), None] {
+                reel.travel(large, small, large, on).unwrap();
+                reel.swell(0.5).unwrap();
+            }
+            reel.place(large).unwrap();
+        });
     }
     /// An error in one of these would look like a graphics card that went away.
     #[test]

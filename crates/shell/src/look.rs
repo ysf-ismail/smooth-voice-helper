@@ -250,6 +250,10 @@ pub fn keys(st: &State) -> Color {
 /// is on it.
 pub fn skin(st: &State, w: &What, lit: bool) -> Skin {
     let (p, l) = (base(st), of(st));
+    // The line is thinner than its shadow would be: all that could be seen of it is a dark spot below.
+    if matches!(w, What::Line) {
+        return Skin { shade: Color::BLACK.alpha(0.0), ..Skin::panel(&st.pal) };
+    }
     let What::Island(i) = w else { return Skin::panel(&st.pal) };
     if !p.dark {
         let panel = Skin::panel(&p);
@@ -262,7 +266,9 @@ pub fn skin(st: &State, w: &What, lit: bool) -> Skin {
         _ => &l.islands,
     };
     // Only what is solid can do without the strip.
-    let d = if d.body[0].a < 1.0 && !strip(st) { &l.open } else { d };
+    // The pill at the top has no strip behind it, and has to be read over a white window.
+    let high = *i == Island::Pill && crate::layout::high(st);
+    let d = if d.body[0].a < 1.0 && (high || !strip(st)) { &l.open } else { d };
     // The slider for the tint works here too. In the middle, where it is to begin with, the glass is as it was drawn.
     let k = (1.0 - p.tint.0.a) / (1.0 - TINT);
     let edge = |t: Tone| t.beside(p.accent);
@@ -290,6 +296,13 @@ mod tests {
 
     const PILL: What = What::Island(Island::Pill);
     const CLAUDE: What = What::Island(Island::Claude);
+
+    #[test]
+    fn the_line_throws_no_shadow() {
+        let st = state(GREEN, Kind::Clear);
+        assert_eq!(skin(&st, &What::Line, false).shade.a, 0.0);
+        assert!(skin(&st, &PILL, false).shade.a > 0.0);
+    }
 
     fn state(accent: Color, look: Kind) -> State {
         let os = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };

@@ -37,13 +37,14 @@ function Get-Ours([string[]]$lines) {
 }
 # What should be gone and is still there.
 function Get-Left([string[]]$lines) {
-    @(Get-Ours $lines) + "$own\packages" + "$own\packages.new" + @(Get-Models $lines) | Where-Object { Test-Path -LiteralPath $_ }
+    @(Get-Ours $lines) + "$own\packages" + "$own\packages.new" + "$own\before-update" + @(Get-Models $lines) | Where-Object { Test-Path -LiteralPath $_ }
 }
 function Remove-Files([string[]]$lines) {
     foreach ($f in Get-Ours $lines) { Remove-One $f }
     foreach ($d in "$app\wake", "$app\ears", $app) { Remove-Empty $d }
     Remove-Tree "$own\packages"
     Remove-Tree "$own\packages.new"
+    Remove-Tree "$own\before-update"
     foreach ($m in Get-Models $lines) {
         Remove-Tree $m
         Remove-Tree (Join-Path (Split-Path $m) ('.locks\' + (Split-Path $m -Leaf)))

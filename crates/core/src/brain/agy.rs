@@ -14,7 +14,7 @@ const QUICK: &[(&str, &str)] = &[
     ("\"tell\" is for handing words to another chat of his: its name and his words, as he would write them there.\n", ""),
     // It is given tools and cannot be started without them (`settings`).
     ("RULES\nYou cannot send,", "RULES\nYou use no tools, whatever list of them you were given: all you need is in the INPUT, and an answer that came with a tool is thrown away.\nYou cannot hand words to another chat, send,"),
-    (r#"{"tell":{"chat":"garden","words":"Start with the fence."}}"#, r#"{"say":"Passing words on to another chat is beyond me here, sir. That one is for your own hand."}"#),
+    (r#"{"tell":{"chat":"garden","words":"Start with the fence."}}"#, r#"{"say":"I can't pass words to another chat from here. That one's on you."}"#),
 ];
 /// The same for `WORKER`.
 const LONG: &[(&str, &str)] = &[
@@ -315,7 +315,7 @@ mod tests {
             }
         }
         let t = system();
-        assert!(t.starts_with("You are Gemini, ") && !t.contains("Claude") && !t.contains("\"tell\"") && t.contains("butler"));
+        assert!(t.starts_with("You are Gemini, ") && !t.contains("Claude") && !t.contains("\"tell\"") && t.contains("friend who is good"));
         // All that is shown to it is something we take, and nothing in it is for another chat.
         let now = Date::new(2026, 12, 26).at(14 * 60);
         let mut n = 0;
@@ -323,7 +323,7 @@ mod tests {
             n += 1;
             assert!(crate::reply::read(l, now).unwrap_or_else(|e| panic!("{l}: {e}")).tell.is_none(), "{l}");
         }
-        assert_eq!(n, 8);
+        assert_eq!(n, 9);
         // As much as a file of rules may hold.
         assert!(t.len() < 24_000);
         for (t, there) in [(worker(None), false), (worker(Some(r"D:\old chats")), true)] {

@@ -20,6 +20,7 @@ use smooth_core::{quickadd, who, Rect};
 use smooth_platform::{apps, audio, clipboard, keys, media, net, notify, player, power, taskbar, tray, util, wallpaper, wins};
 use std::time::{Duration, Instant};
 
+pub mod check;
 pub mod claude;
 
 /// Where an action was started.
@@ -42,7 +43,7 @@ impl App {
             Act::None | Act::Slide(_) => {}
             Act::Open(What::Menu(m)) => {
                 // A menu of the bar has nothing to do with the panel that is open next to it.
-                if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(p) != Some(i))) {
+                if matches!(at.slot, Slot::Bar(i) if self.shown.panel.as_ref().is_some_and(|p| grows_from(&self.st, p.monitor, &p.what) != Some(i))) {
                     self.close(false);
                 }
                 self.open_menu(What::Menu(m), at.monitor, at.x, at.y)
@@ -62,6 +63,18 @@ impl App {
                 }
             }
             Act::Close => self.close(true),
+            Act::Look(card) => {
+                self.close(true);
+                self.looks_show(card);
+            }
+            Act::ChoosePhotos => {
+                let link = self.link.clone();
+                smooth_platform::util::thread("folder", move || {
+                    if let Some(folder) = crate::pick::folder() {
+                        link.send(crate::jobs::Msg::PhotoFolder(folder));
+                    }
+                });
+            }
             Act::Desktop => {
                 self.close(false);
                 keys::show_desktop()
@@ -114,6 +127,11 @@ impl App {
             Act::CloseApp(id) => {
                 for h in self.windows_of(&id) {
                     wins::close(h);
+                }
+            }
+            Act::AskClose(id) => {
+                for h in self.windows_of(&id) {
+                    wins::quit(h);
                 }
             }
             Act::EndTask(id) => {
@@ -244,6 +262,9 @@ impl App {
             Act::Bright(v) => self.brightness(power::Cmd::Own(f32::from(v) / 100.0)),
             Act::Brighter(by) => self.brightness(power::Cmd::OwnStep(by as f32 / 100.0)),
             Act::RadioOn(k) => self.radio(k, true, true),
+            Act::RadioOff(k) => self.radio(k, false, true),
+            Act::Yes => self.say_yes(),
+            Act::Missed(open) => self.missed_list(open),
             Act::MoreTime(s) => {
                 if let Some(t) = &mut self.st.timer {
                     t.more(s);

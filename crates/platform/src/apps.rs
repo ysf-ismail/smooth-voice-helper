@@ -300,6 +300,29 @@ fn steam_icon(app: &str, px: i32) -> Option<Pixels> {
     }
 }
 
+/// The programs that Windows recommends for files with this ending, such as ".png": the whole path of each. Store apps have none.
+pub fn handlers(ending: &str) -> Vec<String> {
+    let mut all = vec![];
+    if ending.len() < 2 {
+        return all;
+    }
+    unsafe {
+        let Ok(list) = SHAssocEnumHandlers(&HSTRING::from(ending), ASSOC_FILTER_RECOMMENDED) else { return all };
+        // More than that is a mistake somewhere.
+        for _ in 0..200 {
+            let mut one = [None];
+            let mut n = 0;
+            if list.Next(&mut one, Some(&mut n)).is_err() || n == 0 {
+                break;
+            }
+            if let Some(p) = one[0].take().and_then(|h| h.GetName().ok()) {
+                all.push(p.to_string().unwrap_or_default());
+                CoTaskMemFree(Some(p.0 as _));
+            }
+        }
+    }
+    all
+}
 pub fn launch(id: &str, admin: bool) -> bool {
     if id.starts_with("steam:") {
         return crate::util::open(id);

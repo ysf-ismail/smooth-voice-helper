@@ -221,7 +221,7 @@ fn check() {
     let (tx, rx) = channel::<News>();
     let now = Date { y: 2026, m: 12, d: 26 }.at(0) + 14 * 3600;
     for (n, said) in ["put the volume at thirty", "النور عالي أوي، وطيه شوية"].into_iter().enumerate() {
-        let line = question(&Ask { said: said.into(), now, open: vec![], programs: vec![], before: vec![], know: String::new() });
+        let line = question(&Ask { said: said.into(), now, open: vec![], programs: vec![], before: vec![], know: String::new(), report: vec![] });
         let (t, tx) = (Instant::now(), tx.clone());
         brain::ask(&s, line, std::sync::Arc::new(move |n| drop(tx.send(n))));
         let r = rx.recv_timeout(Duration::from_secs(40));
