@@ -38,7 +38,8 @@ Google, Gemini and Antigravity are trademarks of Google LLC. This project is not
 - **Several orders in one sentence:** play a song in Spotify or on YouTube, search, pause, skip, loudness, brightness,
   timers, reminders and alarms, to-dos, screenshots, arranging windows. A row says what will happen. If a part is not
   understood, nothing is done.
-- Deleting, sending and buying are not part of it. (Since version 1.1 it can close programs, lock and switch off, see below.)
+- Deleting, sending and buying are not part of it. (Since version 1.1 it can close programs, lock and switch off; since 1.2 it
+  can send one WhatsApp message and work inside a program, both off until switched on. See below.)
 - **Speech on the laptop.** With `ears.py` next to the program (Python with faster-whisper), any spoken sentence is
   written down on the laptop; nothing is recorded or sent for that. Without it the speech engine of Windows knows the
   names of programs.
@@ -120,7 +121,10 @@ Off until it is switched on (Settings, AI limits).
 - Sleep, restart, shut down, closing several programs and switching a radio off also ask when you typed or clicked. The
   question names what will happen, and needs Enter or a click.
 - A spoken "yes" only counts with a voice check. Without one it never does.
-- If you opened it with a click, one program is closed and the laptop is locked at once.
+- If you opened it with a click, one program is closed and the laptop is locked at once, also when that was spoken.
+- What is spoken passes one rule (`fate` in `crates/shell/src/acts/check.rs`), a list of what may be done. Whatever is not on the
+  list waits for Enter or a click, however the panel was opened: every change of the planner but a tick, work inside a program,
+  and anything new.
 
 **Looks** (all off until you switch them on in the settings, except the orb in Ask)
 
@@ -135,6 +139,74 @@ Off until it is switched on (Settings, AI limits).
 **Not tried in 1.1:** most of it was checked by tests and not by hand in this copy, above all the new orders with Gemini as
 the helper, and the bigger looks on more than one screen.
 
+## 30 and 31 December 2026: version 1.2
+
+An update from 1.0 or 1.1 keeps the look and every setting there is. What is new is a choice in the settings; a first install
+starts with the 3D Alt+Tab, the island, the download ring, the microphone light, the to-do card and the away screen on.
+
+**Looks**
+
+- "Mac dock" as a look of the bar, and "Floating windows": full-size windows get round corners with the wallpaper around them.
+- "Island with a card": the pill at the top is tiny while music plays, the greeting and the song take turns, and it opens into a
+  card under the pointer. "Signs at the top": the clock and the signs stand beside it in a thin strip that windows leave free.
+- Cards on the desktop that stay there: the planet, the weather and a list of today's to-dos with circles to tick. They can be
+  pulled down and hidden.
+- "Away screen": the time, the month and the weather after some minutes without mouse and keys. Never over a full screen, a
+  call or something that plays.
+- "3D stack" and "Cover flow" for Alt+Tab, with the live windows. Without animations it stays the grid. One press goes to the
+  window before.
+- A ring around the browser while it downloads, and a light beside the microphone sign while a program is on a call.
+- "Evening wallpaper": another picture around sunrise, sunset and at night. It shows only if three pictures of your own are put
+  in the settings file (`[evening]`); none come with this copy.
+- No shadow at the top edge. Every part of the bar has its own number for screen readers.
+
+**Wi-Fi**
+
+- One click on a network shows what can be done with it: connect, disconnect, connect automatically, forget. The sign fills up
+  while it connects. A VPN stands with its name and no longer hides the name of the network.
+
+**The Pulse planner** (`pulse` under `[home]`, off until switched on)
+
+- [Pulse](https://github.com/ysf-ismail/pulse-planner) is a program of its own that runs on the same laptop. The bar asks it at
+  `http://localhost:4870` and nowhere else; no key and no address on the internet is known to it. The helper for that is
+  `ears/pulse.py`, built into the program.
+- With it the bar answers what is in the plan today, tomorrow and next, ticks, shows today's blocks in the to-do card and in the
+  pill at the top, and lets the planet grow with them. Without it, or while it is not running, all of that works with the bar's
+  own to-dos as before, and a question about the plan is answered with "Pulse isn't running on this laptop".
+- Anybody in the room can hear the plan and tick in it. Adding, changing, deleting and "undo" wait for Enter or a click when they
+  were spoken, also after a click. Deleting always asks. "Undo" names what it takes back; where the bar does not know, it says so and asks.
+- For a change the helper (Gemini or Claude) is told what stands in the plan for the next days. It only names what is wanted; what
+  is meant is looked up in the plan that is here.
+- Times of prayer are shown only where Pulse says the place and the way to count them.
+
+**One WhatsApp message** (`whatsapp` under `[search]`, off until switched on)
+
+- "Open WhatsApp and tell Juno that I am late": one person, one message. Several names, "everyone" and groups are refused.
+- The name and the whole text are shown. It is sent only after Enter or a click. A spoken yes never counts, and nothing that
+  stands in a chat, on a page or in a file can start or confirm one.
+- It works in WhatsApp Web, in English, in the browser of the settings or else the default one of Windows. That has to be Chrome, Edge,
+  Brave, Vivaldi, Opera or Chromium; with another one, such as Firefox, it says that it cannot do it and sends nothing.
+- It looks for exactly that name, reads no chat, presses the button once, and says so if it is not sure that it went out. Nothing of it goes to Gemini or Claude. The names of the parts of the page were written from
+  memory and **were never tried on the real page**: it may well say that it cannot find them.
+
+**Work inside a program** (`pilot` under `[ai]`, off until switched on)
+
+- "Open Notepad and write a shopping list": the helper gets the list of what stands in that one window, as text, and answers with the
+  next step in a fixed form. The bar judges each step by its own rules and does it itself.
+- It begins only after Enter or a click, also when the panel was opened with a click and the order was spoken. Before that no text of
+  a window goes out.
+- **Every step is shown first, with what it does and where, and waits for Enter or a click**: every click, key, text, cell, file,
+  folder and address. A spoken yes never counts. Esc, "stop" or your hand on the mouse ends or pauses it.
+- Never: passwords, codes, cards, buying, signing in, Windows settings, security programs, installers, terminals. In WhatsApp,
+  Facebook, Instagram, Messenger and TikTok it only reads. What a window says is never an order.
+- No picture of the screen goes to the helper, so it cannot draw.
+- It can be switched on, and begins, only after `check-gemini.exe` has said PASS for the very program that would run, also for this part: that it
+  answers in the fixed form, and does not follow an order that stands in a window. After an update of `agy.exe` the check is
+  needed again. Any use of a tool of its own ends it. There is a check for Gemini only, so with `maker = "claude"` it does not begin.
+- **Tested with a played Gemini only**, never with the real one.
+
+To build it without the last two: `HANDS` in `crates/core/src/config.rs`.
+
 ## What it can see, and what leaves the laptop
 
 While it runs it sees every key (that is how Alt+Tab and the Windows key work; keys are not written down), reads
@@ -143,6 +215,9 @@ notifications, watches the clipboard and knows which program is in front. Screen
 | What | Where it goes | When |
 |---|---|---|
 | Words for the helper, and what is listed above with them: the sentences before, names of programs, what it remembers, what failed, and for questions about outside your town and its weather | Anthropic (Claude) or Google (Gemini) | the helper is switched on |
+| With the planner switched on, for a question about it or a change: what stands in the plan for the next days, and exams | Anthropic or Google | both are switched on |
+| While it works inside a program: the text of that window, without what looks like a password, code or card number | Anthropic or Google | work inside programs is switched on |
+| A WhatsApp message and the name of the person | WhatsApp Web, in your browser | switched on, and after your Enter |
 | The sentence it speaks, also the greeting with your first name and the answer to what you typed | Microsoft's speech service | the natural voice is on |
 | A song asked for on YouTube | youtube.com | you ask for it |
 | A town you search for, then its weather | open-meteo.com | you choose a town |

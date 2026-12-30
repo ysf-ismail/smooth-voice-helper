@@ -214,6 +214,9 @@ fn found(st: &State, text: &str) -> (Vec<Hit>, bool) {
     crate::views::ask::letters(st);
     // While something waits for a yes there is nothing else to do with Enter.
     if let Some(c) = &st.confirm {
+        if st.asks_pilot() {
+            return (st.pilot_question(c, text), false);
+        }
         // Where no voice was learned, no microphone is open for the yes.
         let how = if c.aloud { tr("Say yes, or press Enter") } else { tr("Press Enter or click to do it, Esc to stop") };
         // A row of the helper is there to be read, so none of it is cut off.
@@ -222,19 +225,40 @@ fn found(st: &State, text: &str) -> (Vec<Hit>, bool) {
         v.extend(c.left.as_deref().map(|left| hit(left, "", claude_icon(st), who(st), Act::None, 0)));
         return (v, false);
     }
+    // Work inside a program that waits for him, or that he speaks of.
+    if let Some(v) = st.pilot_rows(text) {
+        return (v, false);
+    }
     if text.is_empty() {
         return (worked(st), false);
     }
     let (mut v, sure, open) = ruled(st, text);
     if let Some(asks) = open.filter(|_| st.cfg.ai.brain) {
-        with_claude(st, text, asks, &mut v);
+        with_claude(st, text, asks || an_order(st, text, &v) || st.plan_order(text), &mut v);
+    }
+    if open == Some(false) && left_to_him(st, text, &v) {
+        v.insert(0, hit(tr("I do not do that. It is for your own hand"), "", IconRef::Glyph(g::MORE), tr("Answer"), Act::None, 2500));
     }
     (v, sure)
+}
+/// Nothing was found but the web, and the program that would get the sentence.
+fn only_web(v: &[Hit]) -> bool {
+    v.iter().all(|h| h.kind == tr("Web") || h.title == tr("Ask Claude"))
+}
+/// An order for work inside a program: then the web is not the first that Enter does. A few words to look for stay there.
+fn an_order(st: &State, text: &str, v: &[Hit]) -> bool {
+    st.cfg.ai.pilot && only_web(v) && !deed::refused(text) && smooth_core::pilot::orders(text, &|n| named(st, n))
+}
+/// An order that nobody carries out here, and it is no search either.
+fn left_to_him(st: &State, text: &str, v: &[Hit]) -> bool {
+    st.cfg.ai.pilot && only_web(v) && deed::refused(text) && text.split_whitespace().count() >= 3
 }
 /// The same out of our own rules alone, whatever Claude has said about it. The last one is there where these rules leave it
 /// open what was meant: whether it is a question.
 fn ruled(st: &State, text: &str) -> (Vec<Hit>, bool, Option<bool>) {
-    let answer = small(st, text);
+    // His planner goes before the calendar: it is the only plan he opens.
+    // A message goes before all of it: nobody else gets that sentence.
+    let answer = st.message(text).or_else(|| st.planned(text).map(|(title, act)| hit(&title, "", IconRef::Glyph(g::CALENDAR), tr("Answer"), act, TASK))).or_else(|| small(st, text));
     let (answered, mut done) = (answer.is_some(), false);
     // An answer or a task stands alone above the web and Claude, which get the whole text.
     let (text, wish, mut v) = match answer {
@@ -363,6 +387,21 @@ fn from_claude(st: &State, text: &str) -> Vec<Hit> {
             None => return vec![failed(st, text, Trouble::Nonsense)],
         }
     }
+    if let Some(p) = a.pilot.as_ref().filter(|_| !done) {
+        let w = crate::pilot::Wish { said: text.into(), goal: p.goal.clone(), app: p.app.clone() };
+        // Our own code says whether, and what the helper has made of it does not count.
+        v.push(match crate::pilot::begins(st, &w) {
+            Ok(name) if name.is_empty() => row(&tr("In this window: {}").replace("{}", &w.goal), "", Act::Pilot(w)),
+            Ok(name) => row(&format!("{name}: {}", w.goal), "", Act::Pilot(w)),
+            Err(why) => row(&why, "", Act::None),
+        });
+    }
+    if !a.plan.is_empty() && !done {
+        v.push(match st.changed(&a.plan, text) {
+            Ok(e) => row(&e.will.clone(), "", Act::Planned(e)),
+            Err(why) => row(&why, "", Act::None),
+        });
+    }
     if !a.missed.is_empty() {
         v.push(row(&tr("Not done: {}").replace("{}", &a.missed.join(", ")), "", Act::None));
     }
@@ -373,7 +412,7 @@ fn from_claude(st: &State, text: &str) -> Vec<Hit> {
         v.push(row(&tr("Tell {}").replace("{}", chat), words, Act::Tell(chat.clone(), words.clone())));
     }
     // He speaks as if it were done already, so this comes after it, or where there is nothing to do.
-    if let Some(say) = a.say.as_deref().filter(|_| a.deeds.is_empty() || done) {
+    if let Some(say) = a.say.as_deref().filter(|_| a.deeds.is_empty() && a.pilot.is_none() && a.plan.is_empty() || done) {
         v.push(Hit { kind: tr("Answer"), ..row(say, "", Act::Copy(say.into())) });
     }
     // There is no program of Gemini that could take it, so this is said and not that it made no sense.
@@ -817,14 +856,15 @@ fn of_what(a: Area) -> &'static str {
 pub fn answered(st: &State) -> Option<Act> {
     let Brain::Answer { answer: a, done: false } = &st.brain else { return None };
     let here = st.cfg.ai.brain && st.draft(Field::Search).trim() == st.brain_said && !deed::doubtful(&st.brain_said);
-    let one = a.tell.is_none() && a.keep.is_none() && (a.work.is_none() || a.deeds.is_empty());
+    let mut one = a.tell.is_none() && a.keep.is_none() && (a.work.is_none() || a.deeds.is_empty()) && (a.pilot.is_none() || a.work.is_none() && a.deeds.is_empty());
+    one &= a.plan.is_empty() || a.work.is_none() && a.deeds.is_empty() && a.pilot.is_none();
     if !here || !one {
         return None;
     }
-    from_claude(st, &st.brain_said).into_iter().map(|h| h.act).find(|a| matches!(a, Act::Do(_) | Act::Work(_)))
+    from_claude(st, &st.brain_said).into_iter().map(|h| h.act).find(|a| matches!(a, Act::Do(_) | Act::Work(_) | Act::Pilot(_) | Act::Planned(_)))
 }
 /// The one thing that is clearly meant by a name, if there is one.
-fn clearly(st: &State, name: &str) -> Option<Hit> {
+pub(crate) fn clearly(st: &State, name: &str) -> Option<Hit> {
     let (_, wish, mut v) = understood(st, &format!("open {name}"));
     sort(&mut v);
     (matches!(wish, Wish::Open(_)) && one_is_clear(&v)).then(|| v.swap_remove(0))
@@ -865,7 +905,7 @@ fn understood(st: &State, text: &str) -> (String, Wish, Vec<Hit>) {
 /// The name to look for among the files, if there is one.
 pub fn wanted(st: &State, text: &str) -> String {
     // A task names no file.
-    if small(st, text.trim()).is_some() || task(st, text.trim()).is_some() {
+    if st.message(text).is_some() || small(st, text.trim()).is_some() || task(st, text.trim()).is_some() {
         return String::new();
     }
     match understood(st, text.trim()).1 {
@@ -948,7 +988,7 @@ fn still(old: &[Hit], marked: usize, new: &[Hit]) -> Option<usize> {
 /// Whether something of weight came into the marked row by itself, so that Enter would now do what nobody has read. An answer
 /// that is only copied is not.
 pub fn came_under(was: Option<&Act>, now: Option<&Act>) -> bool {
-    now.is_some_and(|n| matches!(n, Act::Tell(..) | Act::Work(_) | Act::Keep(_) | Act::Do(_)) && !was.is_some_and(|w| same(w, n)))
+    now.is_some_and(|n| matches!(n, Act::Tell(..) | Act::Work(_) | Act::Keep(_) | Act::Do(_) | Act::Planner(..) | Act::WhatsApp(_) | Act::Pilot(_) | Act::Planned(_)) && !was.is_some_and(|w| same(w, n)))
 }
 /// Whether two acts do the same. Only for those that a row of Ask can have; any other is not the same as anything.
 pub(crate) fn same(a: &Act, b: &Act) -> bool {
@@ -956,6 +996,8 @@ pub(crate) fn same(a: &Act, b: &Act) -> bool {
         (Act::Do(a), Act::Do(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b)),
         (Act::Show(a), Act::Show(b)) | (Act::Launch(a), Act::Launch(b)) | (Act::AskClose(a), Act::AskClose(b)) | (Act::Url(a), Act::Url(b)) | (Act::Work(a), Act::Work(b)) | (Act::Keep(a), Act::Keep(b)) => a == b,
         (Act::Window(a), Act::Window(b)) => a == b,
+        (Act::Pilot(a), Act::Pilot(b)) => a == b,
+        (Act::Planned(a), Act::Planned(b)) => a == b,
         (Act::Playing(a), Act::Playing(b)) | (Act::Muted(a), Act::Muted(b)) | (Act::Memory(a), Act::Memory(b)) => a == b,
         (Act::Media(a), Act::Media(b)) => a == b,
         (Act::Volume(a), Act::Volume(b)) | (Act::Bright(a), Act::Bright(b)) => a == b,
@@ -970,6 +1012,8 @@ pub(crate) fn same(a: &Act, b: &Act) -> bool {
         (Act::Arrange(a), Act::Arrange(b)) => a == b,
         (Act::Tell(a, x), Act::Tell(b, y)) => a == b && x == y,
         (Act::WorkSeen(a), Act::WorkSeen(b)) => a == b,
+        (Act::WhatsApp(a), Act::WhatsApp(b)) => a == b,
+        (Act::Planner(a, x, _), Act::Planner(b, y, _)) => a == b && x == y,
         (Act::ResumeSpotify, Act::ResumeSpotify) | (Act::Replay, Act::Replay) | (Act::Close, Act::Close) => true,
         (Act::TimerStop, Act::TimerStop) | (Act::TimerPause, Act::TimerPause) => true,
         // There is only ever one answer, and it is read and not done.
@@ -1796,6 +1840,30 @@ mod tests {
         }
     }
     #[test]
+    fn an_order_is_not_sent_to_the_web() {
+        let top = |text: &str, pilot: bool| {
+            let mut st = claude(&["Claude", "Google Chrome", "Calculator", "Paint"], text);
+            (st.cfg.ai.pilot, st.brain) = (pilot, Brain::Rest);
+            asked(&st, text).0.remove(0)
+        };
+        for t in ["open calculator and work out 48 times 12", "draw a red circle in paint", "make a new list called shopping"] {
+            assert!(matches!(&top(t, true).act, Act::AskHere(x) if x == t), "{t}: {}", top(t, true).title);
+            assert!(!matches!(top(t, false).act, Act::AskHere(_)), "{t}: that was not switched on");
+        }
+        // A few words to look for.
+        for t in ["best tents in lisbon", "make money online", "red circle", "cheap flights to rome"] {
+            assert!(to(&top(t, true).act).starts_with("https://"), "{t}");
+        }
+        // What is for his own hand ends on neither of the two.
+        for t in ["delete the folder old bills", "send the file to ahmed"] {
+            let h = top(t, true);
+            assert!(matches!(h.act, Act::None) && h.title == "I do not do that. It is for your own hand", "{t}: {}", h.title);
+            assert!(to(&top(t, false).act).starts_with("https://"), "{t}");
+        }
+        // Where something else is found it stays the first.
+        assert_eq!(to(&top("paint", true).act), "paint");
+    }
+    #[test]
     fn the_rows_stand_still_while_he_thinks() {
         for (text, place) in [(QUESTION, 0), (WISH, 1)] {
             let mut st = claude(LAPTOP, text);
@@ -1994,7 +2062,7 @@ mod tests {
             }
             assert!(st.named(CLAUDE_GETS).contains(&format!("sent to {}", maker.who())) && st.named(MIC).contains(&format!("go to {} as text", maker.who())));
             // And the program is started with the options of the same one.
-            let s = Setup::of(&st.cfg.ai);
+            let s = Setup::of(&st.cfg.ai, st.may_change_plan());
             assert_eq!(s.maker, maker);
             let line = quick_line(&s);
             let claudes = |o: &str| line.iter().any(|a| a == o);

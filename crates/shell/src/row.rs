@@ -57,6 +57,10 @@ fn turn(kind: Kind, id: u64, end: Instant, shot: Option<(Instant, u64)>) -> Opti
 
 impl State {
     pub fn told(&self) -> Option<Told> {
+        // The card lies over the pill: what comes in then waits, and its time does not run.
+        if self.cfg.bar.island && self.swollen.is_some() {
+            return None;
+        }
         match self.pill() {
             Pill::Toast => self.toast.as_ref().map(|t| Told::Said(t.no)),
             Pill::Due => self.due.first().map(|id| Told::Due(*id)),

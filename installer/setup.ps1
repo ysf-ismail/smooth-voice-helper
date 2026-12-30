@@ -27,7 +27,7 @@ $config = Join-Path $env:LOCALAPPDATA 'Smooth\config.toml'
 $link = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Smooth.lnk'
 $desk = [Environment]::GetFolderPath('Desktop')
 $reg = 'HKCU:\Software\Microsoft\Windows\CurrentVersion'
-$version = '1.1'
+$version = '1.2'
 # The version from before, as it was, while an update runs.
 $kept = Join-Path $own 'before-update'
 # What Python's own folder has to have, to be copied for the helper that listens.
@@ -480,13 +480,21 @@ function Ask-Update([string[]]$downloads) {
     else { Say '  - Gemini is off in your settings and stays off. "Check Gemini" in this folder switches it on later.' }
     if ($script:old -ne $version) {
         Say ''
-        Say 'What is different for you in 1.1 (README.md and OUR-CHANGES.md say the rest):'
-        Say '  - The voice is a new one, unless you had chosen one yourself. What you TYPED is answered aloud too, so that answer'
-        Say '    also goes to the speech service of Microsoft. "Answer out loud" in the settings switches it off.'
-        Say '  - It can close programs, lock, sleep, restart and shut down. After "Hey Gemini" that waits for Enter or a click.'
-        Say '  - If you typed or clicked and ask about the weather or the sun, Gemini is told the town you chose and its weather. If'
-        Say '    a job failed, Gemini may be asked again, with what failed.'
-        Say '  - What did not work is listed in a file on your laptop. It is sent nowhere, and the settings can switch it off.'
+        if ($script:old -eq '1.0') {
+            Say 'What came with 1.1:'
+            Say '  - The voice is a new one, unless you had chosen one yourself. What you TYPED is answered aloud too, so that answer'
+            Say '    also goes to the speech service of Microsoft. "Answer out loud" in the settings switches it off.'
+            Say '  - It can close programs, lock, sleep, restart and shut down. After "Hey Gemini" that waits for Enter or a click.'
+            Say '  - If you typed or clicked and ask about the weather or the sun, Gemini is told the town you chose and its weather. If'
+            Say '    a job failed, Gemini may be asked again, with what failed.'
+            Say '  - What did not work is listed in a file on your laptop. It is sent nowhere, and the settings can switch it off.'
+            Say ''
+        }
+        Say 'What is new in 1.2 (README.md and OUR-CHANGES.md say the rest):'
+        Say '  - New looks. Yours stays as it is: they are choices in the settings.'
+        Say '  - Three new switches, all OFF until you want them: your plan from the Pulse planner on this laptop, one WhatsApp'
+        Say '    message to one person, and work inside a program. The last two show each step first and wait for Enter or a click.'
+        Say '  - Only if you switch on work inside a program: the text that stands in that window goes to Gemini while it works.'
     }
     if ($DryRun) { return }
     Say ''
@@ -506,6 +514,8 @@ function Ask-Once([string[]]$downloads) {
     Say '  - The bar starts with Windows. Two icons on the Desktop: one to switch it off and on, one to bring the taskbar back.'
     Say '  - The microphone is open all the time while it waits for "Hey Gemini". The sound stays on your laptop and is not kept.'
     Say '  - It listens to everybody, not only to you. Anybody in the room, or a video, can make it do what README.md lists.'
+    Say '  - Sending a WhatsApp message and working inside a program are OFF. If you switch them on in the settings, each step'
+    Say '    is shown first and waits for Enter or a click. A spoken yes does not count.'
     Say '  - While it runs it sees every key (Alt+Tab and the Windows key need that; keys are not written down), reads your'
     Say '    notifications, remembers what you copy, and counts how long you use each program. That stays on your laptop.'
     Say '  - At the end a check asks Gemini a few made-up sentences. Only if every line is PASS, Gemini is switched on. Then a'

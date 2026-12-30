@@ -32,6 +32,57 @@ pub fn row(bgra: &[u8], w: usize, h: usize) -> Vec<[u8; 3]> {
         .collect()
 }
 
+/// How far apart two colours are, where they differ most.
+fn off(a: &[u8; 3], b: &[u8; 3]) -> u8 {
+    (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap_or(0)
+}
+/// Letters, a button or a picture that stand at the foot of a window are not its colour: what is short and has the same
+/// colour on both sides goes. A side bar reaches the edge of the screen, so it stays.
+pub fn calm(row: &mut [[u8; 3]]) {
+    const SHORT: usize = 12;
+    let n = row.len();
+    for len in 1..=SHORT.min(n.saturating_sub(2)) {
+        for i in 1..n - len {
+            let (a, b) = (row[i - 1], row[i + len]);
+            if off(&a, &b) <= 16 && row[i..i + len].iter().all(|q| off(q, &a) > 16) {
+                row[i..i + len].fill(a);
+            }
+        }
+    }
+}
+
+/// The thickest frame that is looked for, in rows.
+pub const FRAME: usize = 12;
+/// Some programs draw a thin frame of their own around what they show, and it ends in a line right above the bar. `bgra` are
+/// all rows from the bar on, `w`×`h`; with `top` the bar is above them. Its colour if there is one: both ends of every row have it.
+pub fn framed(bgra: &[u8], w: usize, h: usize) -> Option<[u8; 3]> {
+    if w < PARTS || h == 0 || bgra.len() < w * h * 4 {
+        return None;
+    }
+    let at = |x: usize, y: usize| {
+        let q = &bgra[(y * w + x) * 4..][..3];
+        [q[2], q[1], q[0]]
+    };
+    let k = at(1, 0);
+    (0..h).all(|y| [0, 1, 2, w - 3, w - 2, w - 1].iter().all(|x| off(&at(*x, y), &k) <= 6)).then_some(k)
+}
+/// How many rows that line has. The shadows of the islands may lie on it, so not all of it has to be the same.
+pub fn frame(bgra: &[u8], w: usize, h: usize, top: bool) -> Option<usize> {
+    let k = framed(bgra, w, h)?;
+    let like = |d: usize| {
+        let y = if top { d } else { h - 1 - d };
+        let all: Vec<usize> = (0..w).step_by(8).collect();
+        let n = all.iter().filter(|x| {
+            let q = &bgra[(y * w + **x) * 4..][..3];
+            off(&[q[2], q[1], q[0]], &k) <= 8
+        });
+        n.count() as f32 / all.len() as f32
+    };
+    let n = (0..h).take_while(|d| like(*d) > 0.55).count();
+    // Black all the way up is a black window, not a frame.
+    ((2..=FRAME).contains(&n) && n < h && like(n) < 0.5).then_some(n)
+}
+
 /// What the ground is painted from. `hidden`: where something of ours was in front, from 0 to 1 along the row; what is
 /// there is filled in from both sides. `None` when nothing could be seen at all.
 pub fn ground(row: &[[u8; 3]], hidden: &[(f32, f32)]) -> Option<Vec<Rgb>> {
@@ -79,10 +130,6 @@ pub fn apart(a: &[Rgb], b: &[Rgb]) -> f32 {
     }
     a.iter().zip(b).flat_map(|(p, q)| (0..3).map(move |c| (p[c] - q[c]).abs())).fold(0.0, f32::max)
 }
-/// Is most of it bright, like a page of paper?
-pub fn bright(g: &[Rgb]) -> bool {
-    g.iter().map(|q| q[0] * 0.3 + q[1] * 0.59 + q[2] * 0.11).sum::<f32>() / g.len().max(1) as f32 > 140.0
-}
 
 fn smooth(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -98,7 +145,7 @@ fn grain(x: usize, y: usize) -> f32 {
 /// The ground as a picture, one point wide for each part and `h` high; BGRA. Its first row, the last one with `top`,
 /// has exactly the colours of the window, so there is no edge.
 pub fn floor(g: &[Rgb], h: usize, top: bool) -> Vec<u8> {
-    let deep = if bright(g) { 0.10 } else { 0.25 };
+    let deep = if dead(g) { 0.25 } else { 0.0 };
     let mut out = Vec::with_capacity(g.len() * h * 4);
     for y in 0..h {
         let d = if top { h - 1 - y } else { y } as f32 / (h.max(2) - 1) as f32;
@@ -160,12 +207,32 @@ pub fn light(accent: Color, layer: usize, w: usize, h: usize, top: bool) -> Vec<
     }
     out
 }
-/// How much of the light there is over dark and over bright windows.
-pub fn strength(bright: bool) -> f32 {
-    if bright {
-        0.75
-    } else {
+/// The dark that goes with the light.
+const FIXED: Rgb = [28.0; 3];
+/// One look for everything but white: dark, with the light. A dark window keeps its own dark, so
+/// that no edge is seen. Any other one gets this one. A white one runs on as it is.
+pub fn settled(g: Vec<Rgb>) -> Vec<Rgb> {
+    let white = |q: &&Rgb| 0.299 * q[0] + 0.587 * q[1] + 0.114 * q[2] > 140.0;
+    if dead(&g) || g.iter().filter(white).count() * 2 > g.len() {
+        return g;
+    }
+    vec![FIXED; g.len()]
+}
+/// Is it black, or a grey that is nearly black? That is where the light is.
+pub fn dead(g: &[Rgb]) -> bool {
+    let dead = |q: &&Rgb| {
+        let (most, least) = (q.iter().fold(0.0f32, |a, b| a.max(*b)), q.iter().fold(255.0f32, |a, b| a.min(*b)));
+        most < 72.0 && most - least < 22.0
+    };
+    g.iter().filter(dead).count() * 4 > g.len() * 3
+}
+
+/// How much of the light there is.
+pub fn strength(dead: bool) -> f32 {
+    if dead {
         0.9
+    } else {
+        0.0
     }
 }
 
@@ -205,7 +272,7 @@ mod tests {
         let g = ground(&row(&p, 1920, 8), &[]).unwrap();
         assert!(apart(&g[..8], &[[20.0; 3]; 8]) < 0.6);
         assert!(apart(&g[120..], &[[250.0, 240.0, 230.0]; 8]) < 3.0);
-        assert!(!bright(&g[..60]) && bright(&g[68..]));
+        assert!(dead(&g[..60]) && !dead(&g[68..]));
     }
     #[test]
     fn what_is_ours_is_filled_in_from_both_sides() {
@@ -249,6 +316,55 @@ mod tests {
                 assert!((0..w).all(|x| q(x)[..3].iter().all(|v| *v <= q(x)[3])));
             }
         }
+    }
+    #[test]
+    fn everything_but_white_has_the_same_look() {
+        for (q, light) in [([0.0; 3], true), ([24.0, 24.0, 28.0], true), ([60.0; 3], true), ([102.0, 0.0, 0.0], true), ([20.0, 40.0, 90.0], true), ([0.0, 122.0, 204.0], true), ([128.0; 3], true), ([255.0; 3], false), ([225.0, 230.0, 240.0], false)] {
+            let g = settled(vec![q; PARTS]);
+            assert_eq!((dead(&g), strength(dead(&g)) > 0.0), (light, light), "{q:?}");
+            // A dark window and a white one keep their own colour, so no edge is seen there.
+            let own = q.iter().all(|c| *c < 72.0) && q[2] - q[0] < 22.0 && q[0] < 72.0 || !light;
+            assert_eq!(g[0] == q, own, "{q:?}");
+            assert!(own || g.iter().all(|p| *p == FIXED), "{q:?}");
+            let last = floor(&g, 58, false)[57 * PARTS * 4 + 2] as f32;
+            assert!(light || (last - q[0]).abs() <= 1.0, "no shade on white: {q:?} {last}");
+        }
+        // A white window beside a black one goes by the larger one.
+        let half = |n: usize| {
+            let mut g = vec![[20.0; 3]; PARTS];
+            g[..n].fill([250.0; 3]);
+            settled(g)
+        };
+        assert!(half(50) == vec![FIXED; PARTS] && half(80)[..80] == vec![[250.0; 3]; 80] && !dead(&half(80)));
+    }
+    #[test]
+    fn big_letters_do_not_colour_the_strip_and_a_side_bar_stays() {
+        let mut r = vec![[102u8, 0, 0]; PARTS];
+        r[..4].fill([20; 3]);
+        for i in [30, 31, 33, 34, 35, 60, 61, 62, 63, 64] {
+            r[i] = [255, 190, 180];
+        }
+        r[100..].fill([240; 3]);
+        calm(&mut r);
+        assert!(r[..4].iter().all(|q| *q == [20; 3]) && r[4..100].iter().all(|q| *q == [102, 0, 0]) && r[100..].iter().all(|q| *q == [240; 3]));
+        calm(&mut []);
+        calm(&mut [[1; 3]; 2]);
+    }
+    #[test]
+    fn the_frame_of_a_program_is_found() {
+        // Like Spotify: seven black rows below a red page, black on both sides, and letters in the page.
+        let spotify = |x: usize, y: usize| if y >= 14 || !(7..1913).contains(&x) { [0, 0, 0] } else if x % 90 < 30 { [255, 190, 180] } else { [102, 0, 0] };
+        assert_eq!(frame(&page(1920, 21, spotify), 1920, 21, false), Some(7));
+        assert_eq!(framed(&page(1920, 21, spotify), 1920, 21), Some([0; 3]));
+        assert_eq!(frame(&page(1920, 21, |x, y| spotify(x, 20 - y)), 1920, 21, true), Some(7));
+        // The shadows of the islands on a grey one.
+        let grey = |x: usize, y: usize| if y >= 14 || !(7..1913).contains(&x) { if (540..1380).contains(&x) { [30; 3] } else { [48; 3] } } else { [102, 0, 0] };
+        assert_eq!(frame(&page(1920, 21, grey), 1920, 21, false), Some(7));
+        // A black window, a page with a line at its foot, a status bar, white, and nothing.
+        assert_eq!(frame(&page(1920, 21, |_, _| [0; 3]), 1920, 21, false), None);
+        assert_eq!(frame(&page(1920, 21, |_, y| if y >= 14 { [0; 3] } else { [250; 3] }), 1920, 21, false), None);
+        assert_eq!(frame(&page(1920, 21, |x, y| if y >= 3 || !(7..1913).contains(&x) { [0; 3] } else { [250; 3] }), 1920, 21, false), None);
+        assert_eq!(frame(&[], 1920, 21, false), None);
     }
     #[test]
     fn green_stays_green() {

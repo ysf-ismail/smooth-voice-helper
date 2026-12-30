@@ -29,7 +29,7 @@ fn main() {
                 let mut list = || part.next().unwrap_or_default().split(',').filter(|x| !x.is_empty()).map(String::from).collect::<Vec<_>>();
                 let (open, programs, before, done) = (list(), list(), list().join(","), list().join(","));
                 let before = if before.is_empty() { vec![] } else { vec![Before { said: before, done }] };
-                let line = question(&Ask { said: said.into(), now, open, programs, before, know: String::new(), report: vec![] });
+                let line = question(&Ask { said: said.into(), now, open, programs, before, know: String::new(), report: vec![], planner: String::new(), items: String::new() });
                 let (t, tx) = (Instant::now(), tx.clone());
                 brain::ask(&s, line, std::sync::Arc::new(move |n| drop(tx.send(n))));
                 match rx.recv_timeout(Duration::from_secs(40)) {

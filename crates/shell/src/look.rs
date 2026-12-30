@@ -87,6 +87,8 @@ pub struct Look {
     pub rise: f32,
     /// How long its colours take for that, in milliseconds.
     pub point: f32,
+    /// One piece of glass below all of them. Then they have none of their own.
+    dock: Option<Dress>,
     /// Made for the dark strip only, so it is dark beside light panels too.
     night: bool,
     mark: Tone,
@@ -131,6 +133,7 @@ pub const CLEAR: Look = Look {
     clock: 16.0,
     rise: 3.0,
     point: 300.0,
+    dock: None,
     night: false,
     mark: near(0x86efac, 1.0),
     islands: GLASS,
@@ -180,10 +183,29 @@ pub const HEART: Look = Look {
     ..CLEAR
 };
 
+/// Nothing of its own, and a breath of light under the pointer.
+const BARE: Dress = Dress { body: [NONE; 2], rim: [NONE; 2], lit: [fixed(WHITE, 0.09); 2], lit_rim: [NONE; 2], clear: false, shade: fixed(0x000000, 0.0) };
+/// The blurred wallpaper with a little milk in it, as in the picture.
+const MILK: Dress = Dress {
+    body: [fixed(WHITE, 0.18), fixed(WHITE, 0.13)],
+    rim: [fixed(WHITE, 0.36), fixed(WHITE, 0.16)],
+    lit: [fixed(WHITE, 0.24), fixed(WHITE, 0.18)],
+    lit_rim: [fixed(WHITE, 0.50), fixed(WHITE, 0.24)],
+    clear: true,
+    shade: fixed(0x000000, 1.0),
+};
+/// One dock, like that of a Mac. The pill at the top stays as it was.
+pub const DOCK: Look = Look { gap: 6.0, rise: 0.0, point: 180.0, dock: Some(MILK), islands: BARE, apps: BARE, heart: BARE, asks: BARE, ..CLEAR };
+/// How high the dock is, and how far it goes beyond what stands on it.
+pub const DOCK_HIGH: f32 = 58.0;
+pub const DOCK_SIDE: f32 = 4.0;
+pub const DOCK_ROUND: f32 = 20.0;
+
 pub fn of(st: &State) -> &'static Look {
     match st.cfg.bar.look {
         config::Dress::Clear => &CLEAR,
         config::Dress::Heart => &HEART,
+        config::Dress::Dock => &DOCK,
     }
 }
 
@@ -252,7 +274,9 @@ pub fn skin(st: &State, w: &What, lit: bool) -> Skin {
     let (p, l) = (base(st), of(st));
     // The line is thinner than its shadow would be: all that could be seen of it is a dark spot below.
     if matches!(w, What::Line) {
-        return Skin { shade: Color::BLACK.alpha(0.0), ..Skin::panel(&st.pal) };
+        // Dark whatever is below, with a green edge: he could not see it over the tabs of Brave.
+        let green = |a: f32| p.accent.alpha(a);
+        return Skin { body: [rgb(0x0b120e).alpha(0.90); 2], rim: [green(0.60), green(0.32)], clear: true, shade: Color::BLACK.alpha(0.0) };
     }
     let What::Island(i) = w else { return Skin::panel(&st.pal) };
     if !p.dark {
@@ -268,7 +292,19 @@ pub fn skin(st: &State, w: &What, lit: bool) -> Skin {
     // Only what is solid can do without the strip.
     // The pill at the top has no strip behind it, and has to be read over a white window.
     let high = *i == Island::Pill && crate::layout::high(st);
-    let d = if d.body[0].a < 1.0 && (high || !strip(st)) { &l.open } else { d };
+    // The island and the signs beside it are made of what the dock is made of, where the glass shows the wallpaper and no window can shine through.
+    if (high || *i == Island::Signs) && l.dock.is_some() && island_is_dock(st) {
+        // No shadow: it fell on the tabs of the browser below.
+        return Skin { shade: Color::BLACK.alpha(0.0), ..island(st, p.accent, lit) };
+    }
+    let d = match &l.dock {
+        // What does not stand on the dock has glass of its own: the pill at the top, and the corner.
+        Some(milk) if *i == Island::Desktop => return milky(milk, p.accent, lit),
+        Some(_) if high || *i == Island::Signs => &l.open,
+        Some(_) => d,
+        None if d.body[0].a < 1.0 && (high || !strip(st)) => &l.open,
+        None => d,
+    };
     // The slider for the tint works here too. In the middle, where it is to begin with, the glass is as it was drawn.
     let k = (1.0 - p.tint.0.a) / (1.0 - TINT);
     let edge = |t: Tone| t.beside(p.accent);
@@ -282,6 +318,57 @@ pub fn skin(st: &State, w: &What, lit: bool) -> Skin {
     };
     let (body, rim) = if lit { (d.lit, d.lit_rim) } else { (d.body, d.rim) };
     Skin { body: body.map(glass), rim: rim.map(edge), clear: d.clear, shade: edge(d.shade) }
+}
+/// The dock is as clear as he saw it, wherever the slider for the tint stands.
+fn milky(d: &Dress, accent: Color, lit: bool) -> Skin {
+    let (body, rim) = if lit { (d.lit, d.lit_rim) } else { (d.body, d.rim) };
+    let c = |t: Tone| t.beside(accent);
+    Skin { body: body.map(c), rim: rim.map(c), clear: d.clear, shade: c(d.shade) }
+}
+fn island_is_dock(st: &State) -> bool {
+    st.cfg.bar.island && st.cfg.look.glass == config::Glass::Wallpaper && st.look.transparency
+}
+/// The milk of the dock, dimmed by what the wallpaper up there is like, as the dock is by what is down where it stands.
+fn island(st: &State, accent: Color, lit: bool) -> Skin {
+    let Some(milk) = of(st).dock.as_ref().filter(|_| base(st).dark) else { return Skin::panel(&base(st)) };
+    let mut s = milky(milk, accent, lit);
+    let less = 1.0 - 0.6 * bright(st, true);
+    s.body = s.body.map(|c| c.alpha(c.a * less));
+    s
+}
+/// How round the glass is: the island at the top has the corners of the dock.
+pub fn corner(st: &State, monitor: isize, w: &What, h: f32) -> f32 {
+    let r = crate::views::radius(w, h);
+    let island = matches!(w, What::Island(Island::Pill)) && st.cfg.bar.island && docks(st) && crate::layout::pill_on_top(st, monitor);
+    // A lower pill is less round: 16 where it is 40 high.
+    if island { r.min(DOCK_ROUND).min(h * 0.4) } else { r }
+}
+/// The glass of the dock, if this look has one.
+pub fn dock(st: &State) -> Option<Skin> {
+    let (p, d) = (base(st), of(st).dock.as_ref()?);
+    if !p.dark {
+        return Some(Skin::panel(&p));
+    }
+    let mut s = milky(d, p.accent, false);
+    let less = 1.0 - 0.6 * bright(st, st.cfg.bar.edge == config::Edge::Top);
+    s.body = s.body.map(|c| c.alpha(c.a * less));
+    Some(s)
+}
+/// How bright the wallpaper is along its top or its foot, from 0 to 1. White letters have to stand on it.
+fn bright(st: &State, top: bool) -> f32 {
+    let Some(b) = st.wallpaper.as_ref().filter(|b| b.w > 0 && b.h > 0) else { return 0.0 };
+    let rows = (b.h / 8).max(1) as usize * b.w as usize * 4;
+    let part = if top { &b.bgra[..rows] } else { &b.bgra[b.bgra.len() - rows..] };
+    let sum: f32 = part.chunks_exact(4).step_by(3).map(|p| 0.114 * p[0] as f32 + 0.587 * p[1] as f32 + 0.299 * p[2] as f32).sum();
+    sum / (part.len() / 4).div_ceil(3) as f32 / 255.0
+}
+pub fn docks(st: &State) -> bool {
+    of(st).dock.is_some()
+}
+/// Do windows that fill the screen float over the wallpaper?
+pub fn floats(st: &State) -> bool {
+    let b = &st.cfg.bar;
+    of(st).dock.is_some() && b.float && b.reserve_space && b.hide == Hide::Never && st.cfg.general.replace_taskbar
 }
 /// The tint of a new installation.
 const TINT: f32 = 0.48;
@@ -300,7 +387,12 @@ mod tests {
     #[test]
     fn the_line_throws_no_shadow() {
         let st = state(GREEN, Kind::Clear);
-        assert_eq!(skin(&st, &What::Line, false).shade.a, 0.0);
+        let line = skin(&st, &What::Line, false);
+        assert_eq!(line.shade.a, 0.0);
+        // Its green can be seen over a white page and over a black one, in light and dark, however pale the glass is set.
+        for ground in [Color::WHITE, Color::BLACK] {
+            assert!(st.pal.accent.contrast(over(line.body[0], ground)) > 4.5);
+        }
         assert!(skin(&st, &PILL, false).shade.a > 0.0);
     }
 
@@ -370,6 +462,59 @@ mod tests {
         assert_eq!(skin(&st, &PILL, false).body.map(seen), [is("#7c4a03", 100), is("#7c4a03", 100)]);
         assert_eq!(skin(&st, &CLAUDE, false), at_rest);
         assert_eq!(skin(&st, &What::Home, false), Skin::panel(&st.pal));
+    }
+    /// White letters on the dock, over the brightest and the darkest wallpaper: `behind_glass` keeps what is below from
+    /// getting brighter than this.
+    #[test]
+    fn the_dock_is_one_piece_and_can_be_read() {
+        let mut st = state(GREEN, Kind::Dock);
+        for i in [Island::Claude, Island::Apps, Island::Status, Island::Memory] {
+            let s = skin(&st, &What::Island(i), false);
+            assert!(s.body.iter().chain(&s.rim).chain([&s.shade]).all(|c| c.a == 0.0), "{i:?}");
+            assert!(skin(&st, &What::Island(i), true).body[0].a > 0.0, "{i:?} answers the pointer");
+        }
+        let mut wall = smooth_platform::image::Pixels { w: 8, h: 8, bgra: vec![255; 8 * 8 * 4] };
+        wall.behind_glass(true);
+        let [b, g, r] = [0, 1, 2].map(|i| wall.bgra[i] as f32 / 255.0);
+        let glass = dock(&st).unwrap();
+        for (ground, picture) in [(Color { r, g, b, a: 1.0 }, 255u8), (Color::BLACK, 0)] {
+            st.wallpaper = Some(smooth_compose::Bitmap::new(32, 18, [picture, picture, picture, 255].repeat(32 * 18)));
+            for body in dock(&st).unwrap().body {
+                let there = over(body, ground);
+                assert!(palette(&st, Island::Status).text.contrast(there) >= 4.5, "{there:?}");
+            }
+        }
+        // The slider changes the panels and not the dock.
+        st.pal = Palette::new(true, GREEN, 0.9);
+        st.wallpaper = None;
+        assert_eq!(dock(&st), Some(glass));
+        (st.cfg.bar.pill_top, st.cfg.bar.island) = (true, false);
+        assert!(skin(&st, &PILL, false).body[0].a > 0.7, "without the island the pill at the top keeps its own glass");
+        // The island is of the dock's glass, and can be read over the brightest and the darkest wallpaper too.
+        st.cfg.bar.island = true;
+        for (ground, picture) in [(Color { r, g, b, a: 1.0 }, 255u8), (Color::BLACK, 0)] {
+            st.wallpaper = Some(smooth_compose::Bitmap::new(32, 18, [picture, picture, picture, 255].repeat(32 * 18)));
+            let island = skin(&st, &PILL, false);
+            assert!(island.shade.a == 0.0 && dock(&st).unwrap().shade.a > 0.0, "the tabs of a browser are right below it");
+            for body in island.body {
+                let there = over(body, ground);
+                assert!(palette(&st, Island::Pill).text.contrast(there) >= 4.5, "{there:?}");
+            }
+        }
+        assert!(dock(&state(GREEN, Kind::Clear)).is_none() && dock(&state(GREEN, Kind::Heart)).is_none());
+    }
+    #[test]
+    fn windows_float_only_where_the_bar_keeps_its_place() {
+        let mut st = state(GREEN, Kind::Dock);
+        assert!(floats(&st));
+        let changes: [fn(&mut State); 5] = [|st| st.cfg.bar.look = Kind::Clear, |st| st.cfg.bar.float = false, |st| st.cfg.bar.hide = Hide::Always, |st| st.cfg.bar.reserve_space = false, |st| st.cfg.general.replace_taskbar = false];
+        for (i, f) in changes.into_iter().enumerate() {
+            let mut other = state(GREEN, Kind::Dock);
+            f(&mut other);
+            assert!(!floats(&other), "{i}");
+        }
+        st.cfg.look.behind = Behind::Wallpaper;
+        assert!(floats(&st));
     }
     #[test]
     fn other_accents_make_colours_of_their_own() {

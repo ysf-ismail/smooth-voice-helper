@@ -161,6 +161,12 @@ impl List<'_, '_, '_> {
     }
 }
 
+macro_rules! picks {
+    ($cur:expr, $a:ident . $b:ident; $($label:expr => $val:expr),+ $(,)?) => {
+        &[$(($label, $cur == $val, Rc::new(|c: &mut Config| c.$a.$b = $val) as Change)),+]
+    };
+}
+
 /// The orb, the weather card, the planet and the photos: each with its own switch, all off until he turns them on.
 fn bigger_looks(l: &mut List) {
     let st = l.ui.st;
@@ -174,9 +180,23 @@ fn bigger_looks(l: &mut List) {
             None => l.note(tr("Choose a town first, under Weather and accounts. Nothing is fetched until then.")),
         }
     }
-    l.toggle(tr("Growing planet"), tr("It grows as you tick today's to-dos"), cfg.looks.planet, |c| c.looks.planet ^= true);
+    let grows = if cfg.home.pulse { "It grows as you tick today's study blocks, or your to-dos if there are none" } else { "It grows as you tick today's to-dos" };
+    l.toggle(tr("Growing planet"), tr(grows), cfg.looks.planet, |c| c.looks.planet ^= true);
     if cfg.looks.planet {
         l.button(tr("See it now"), "", tr("Show"), Act::Look(Card::Planet));
+    }
+    if cfg.looks.planet || cfg.looks.weather {
+        l.toggle(tr("Keep them on the desktop"), tr("The planet and the weather card, behind your windows"), cfg.looks.desktop, |c| c.looks.desktop ^= true);
+    }
+    let list = if cfg.home.pulse { "Today's study blocks and your to-dos, with round ticks" } else { "Your to-dos, with round ticks" };
+    l.toggle(tr("To-do list on the desktop"), tr(list), cfg.looks.todo, |c| c.looks.todo ^= true);
+    l.pick(
+        tr("Away screen"),
+        tr("The time, the month and the weather, after the mouse and keys have rested"),
+        picks!(cfg.looks.away, looks.away; tr("Off") => 0, "2 min" => 2, "5 min" => 5, "10 min" => 10, "15 min" => 15),
+    );
+    if cfg.evening.ready() {
+        l.toggle(tr("Evening wallpaper"), tr("The same picture around sunrise and sunset, and at night. Off: yours all day"), cfg.evening.on, |c| c.evening.on ^= true);
     }
     l.toggle(tr("Photo slideshow"), tr("Your own photos out of one folder"), cfg.looks.slideshow, |c| c.looks.slideshow ^= true);
     if cfg.looks.slideshow {
@@ -189,15 +209,10 @@ fn bigger_looks(l: &mut List) {
     l.note(tr("They never cover a game, a full-screen app or a call. A click sends them away."));
 }
 
-macro_rules! picks {
-    ($cur:expr, $a:ident . $b:ident; $($label:expr => $val:expr),+ $(,)?) => {
-        &[$(($label, $cur == $val, Rc::new(|c: &mut Config| c.$a.$b = $val) as Change)),+]
-    };
-}
-
 pub fn island_name(i: Island) -> &'static str {
     match i {
-        Island::Status => tr("Clock and status"),
+        Island::Status | Island::Signs => tr("Clock and status"),
+        Island::Clock => tr("Clock"),
         Island::Pill => tr("Pill"),
         Island::Apps => tr("Apps"),
         Island::Memory => tr("Memory"),
@@ -242,13 +257,17 @@ fn rows(l: &mut List, p: Page) {
                 l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
             }
             accent(l);
-            l.pick(tr("Look of the bar"), "", picks!(cfg.bar.look, bar.look; tr("Clear glass") => Dress::Clear, tr("Green heart") => Dress::Heart));
+            l.pick(tr("Look of the bar"), "", picks!(cfg.bar.look, bar.look; tr("Clear glass") => Dress::Clear, tr("Green heart") => Dress::Heart, tr("Mac dock") => Dress::Dock));
+            if cfg.bar.look == Dress::Dock && cfg.bar.hide == Hide::Never && cfg.bar.reserve_space {
+                l.toggle(tr("Floating windows"), tr("Full-size windows get round corners, with the wallpaper around them"), cfg.bar.float, |c| c.bar.float ^= true);
+            }
             if cfg.bar.hide == Hide::Never && cfg.bar.reserve_space {
                 l.pick(tr("Behind the bar"), "", picks!(cfg.look.behind, look.behind; tr("Dark") => Behind::Dark, tr("Like the app above") => Behind::Apps, tr("Wallpaper") => Behind::Wallpaper));
             }
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
             l.section(tr("Motion"));
             l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
+            l.pick("Alt+Tab", "", picks!(cfg.look.alt_tab, look.alt_tab; tr("3D stack") => SwitcherLook::Stack, tr("Cover flow") => SwitcherLook::Flow, tr("Grid") => SwitcherLook::Grid));
             l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
             l.toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);
             l.toggle(tr("Colour from the album cover"), "", cfg.look.album_colour, |c| c.look.album_colour ^= true);
@@ -262,6 +281,12 @@ fn rows(l: &mut List, p: Page) {
             l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
             if cfg.bar.edge == Edge::Bottom {
                 l.toggle(tr("Pill at the top"), tr("It stands alone, in the middle of the main screen"), cfg.bar.pill_top, |c| c.bar.pill_top ^= true);
+                if cfg.bar.pill_top {
+                    l.toggle(tr("Island with a card"), tr("Tiny while music plays; point at it and it opens"), cfg.bar.island, |c| c.bar.island ^= true);
+                }
+                if cfg.bar.pill_top && cfg.bar.look == Dress::Dock {
+                    l.toggle(tr("Signs at the top"), tr("Beside the pill, in a strip that windows leave free"), cfg.bar.signs_top, |c| c.bar.signs_top ^= true);
+                }
             }
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
             l.pick(
@@ -282,6 +307,8 @@ fn rows(l: &mut List, p: Page) {
             }
             l.section(tr("Apps"));
             l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
+            l.toggle(tr("Download ring"), "", cfg.bar.download_ring, |c| c.bar.download_ring ^= true);
+            l.toggle(tr("Microphone light"), "", cfg.bar.mic_light, |c| c.bar.mic_light ^= true);
             l.toggle(tr("Show names while pointing"), "", cfg.bar.labels, |c| c.bar.labels ^= true);
             for id in &cfg.bar.hidden_apps {
                 let k = id.clone();
@@ -296,6 +323,8 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
             l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
             l.toggle(tr("Calendar"), "", cfg.home.calendar, |c| c.home.calendar ^= true);
+            l.toggle(tr("Pulse planner"), tr("Ask about your plan, tick it and change it"), cfg.home.pulse, |c| c.home.pulse ^= true);
+            l.note(tr("Pulse is a planner of its own that runs on this laptop: github.com/ysf-ismail/pulse-planner. Without it this does nothing. Anybody in the room can hear your plan and tick in it; a change waits for Enter or a click."));
             l.section(tr("Focus"));
             l.pick(tr("Length"), "", picks!(cfg.home.focus_minutes, home.focus_minutes; "15" => 15, "25" => 25, "45" => 45, "60" => 60, "90" => 90));
         }
@@ -307,6 +336,11 @@ fn rows(l: &mut List, p: Page) {
                 picks!(cfg.search.engine, search.engine; "Google" => Engine::Google, "DuckDuckGo" => Engine::DuckDuckGo, "Bing" => Engine::Bing, "Brave" => Engine::Brave),
             );
             l.field(tr("Open web pages with"), "", Field::Browser, tr("Default browser"));
+            if HANDS {
+                l.toggle(tr("Send WhatsApp messages"), tr("“Open WhatsApp and tell Juno that I am late”. One person, one message"), cfg.search.whatsapp, |c| c.search.whatsapp ^= true);
+                // Before it is switched on, because every word of it has to be read first.
+                l.note(tr(WHATSAPP_DOES));
+            }
             l.toggle(tr("Find files"), tr("Uses the index Windows already keeps"), cfg.search.files, |c| c.search.files ^= true);
             l.section(tr("Start"));
             l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
@@ -470,6 +504,22 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("It can read the files in the folder you choose. It cannot change, send or delete anything."));
             l.field(tr("Folder it may read"), "", Field::WorkFolder, tr("No folder chosen yet"));
             l.field(tr("Folder with your past chats"), "", Field::ChatsFolder, tr("No folder chosen yet"));
+            if HANDS {
+                let name = st.named(tr("Let Claude work inside programs"));
+                // Where nobody has shown that Gemini is held there is no switch, only the reason. One that is on can be switched off.
+                if st.held || cfg.ai.pilot {
+                    l.toggle(&name, "", cfg.ai.pilot, |c| c.ai.pilot ^= true);
+                } else {
+                    l.row(&name, tr("Not possible yet"), 0.0);
+                }
+                if !st.held {
+                    l.note(tr(crate::pilot::unchecked(cfg.ai.maker)));
+                }
+                l.note(&st.named(tr(PILOT_DOES)));
+                if cfg.ai.pilot && cfg.ai.maker != Maker::Gemini {
+                    l.pick(tr("Model for it"), "", picks!(cfg.ai.pilot_model, ai.pilot_model; "Haiku" => "haiku".to_string(), "Sonnet" => "sonnet".to_string(), "Opus" => "opus".to_string()));
+                }
+            }
             memory(l);
             l.toggle(tr("Note what did not work"), tr("One line each, in a file on this laptop"), cfg.ai.missed, |c| c.ai.missed ^= true);
             missed(l);
@@ -521,6 +571,15 @@ fn rows(l: &mut List, p: Page) {
                 if cfg.ai.work {
                     l.note(tr("A longer job also sends what it reads in the folders you chose."));
                 }
+                if cfg.ai.pilot {
+                    l.note(&st.named(tr(PILOT_GETS)));
+                }
+                if cfg.home.pulse {
+                    l.note(&st.named(tr(PLAN_GETS)));
+                }
+            }
+            if cfg.search.whatsapp {
+                l.note(tr("A WhatsApp message goes to WhatsApp Web in your browser once you have pressed Enter, and to nobody else."));
             }
             if cfg.speech.on && cfg.speech.natural {
                 l.note(tr(VOICE_GETS));
@@ -547,6 +606,13 @@ pub(crate) const CLAUDE_GETS: &str = "Your sentence, the last few before it, the
 const ANYONE_GETS: &str = "A question or a request heard after “{}” that the bar cannot do itself goes to Gemini at once, whoever said it, and with “Answer out loud” on the answer is spoken. What the answer wants to do still waits for Enter. It sometimes wakes by mistake, so words said in the room can go to Google too.";
 const ENTER_FIRST: &str = "A sentence heard after “{}” waits for Enter or a click before it goes. One you say after clicking Ask goes by itself.";
 const VOICE_LEARNED: &str = "A voice was learned here, so this does nothing: only that voice goes out without Enter.";
+/// What `ai.pilot` does and what goes out for it.
+const PILOT_DOES: &str = "It can click, write and choose in the program or the page you name, and open one. For as long as it works, the text that stands in that window goes to Claude; no picture ever does. Anybody in the room can ask for it. So it begins only after Enter or a click, and before that nothing of the window goes out. Every single step is then shown first, with what it does and where, and waits for Enter or a click too. A spoken yes does not count. It never buys, never signs in, never changes security, and never reads or types passwords. Esc or “stop” ends it at once.";
+const PILOT_GETS: &str = "While it works inside a program, the text in that window goes to Claude too, and no picture. Passwords, codes and card numbers are left out as far as they can be recognised.";
+/// What goes out about the planner.
+const PLAN_GETS: &str = "With a question about your planner, or a change of it, what stands in the plan for the next days and your exams go to Claude too.";
+/// What `search.whatsapp` does.
+const WHATSAPP_DOES: &str = "Anybody in the room can ask for a message. So the name and all of the text are shown first, and nothing is sent before you press Enter or click. A spoken yes does not count. It works in WhatsApp Web in English, in the browser above, or in the one Windows opens pages with. That has to be Chrome, Edge, Brave, Vivaldi, Opera or Chromium; in Firefox it cannot do it. The name has to be exactly as in WhatsApp. No chat is read, nothing is kept, and nothing of it goes to Gemini. If answers are spoken with the natural voice, the name and the message go to that voice service";
 
 /// What goes out with the natural voice.
 const VOICE_GETS: &str = "The sentence it speaks goes to the speech service of Microsoft. With a voice of Windows nothing leaves this laptop";

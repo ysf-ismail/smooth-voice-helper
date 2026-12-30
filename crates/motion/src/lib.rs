@@ -168,6 +168,13 @@ impl Motion {
     pub fn retreat(&self) -> Option<Spring> {
         self.spring(16.5, 1.0)
     }
+    /// The island at the top opening under the pointer, and closing again: both in less than 0.3 seconds.
+    pub fn open_out(&self) -> Option<Spring> {
+        self.spring(19.0, 0.84)
+    }
+    pub fn close_in(&self) -> Option<Spring> {
+        self.spring(24.0, 1.0)
+    }
     /// Selection rings, dragged things finding their place, icon magnification.
     pub fn follow(&self) -> Option<Spring> {
         self.spring(18.5, 0.88)
@@ -323,6 +330,7 @@ mod tests {
         let m = Motion::default();
         assert!((time(m.rise()) - 0.30).abs() < 0.01 && (time(m.stretch()) - 0.45).abs() < 0.01, "{} {}", time(m.rise()), time(m.stretch()));
         assert!(m.rise().unwrap().overshoot() == 0.0 && m.stretch().unwrap().overshoot() == 0.0);
+        assert!(time(m.open_out()) < 0.3 && time(m.close_in()) < 0.3 && m.close_in().unwrap().overshoot() == 0.0, "{} {}", time(m.open_out()), time(m.close_in()));
         let none = Motion { reduced: true, ..Default::default() };
         assert!(none.rise().is_none() && none.stretch().is_none() && none.point(300.0).is_zero());
     }

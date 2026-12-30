@@ -69,6 +69,10 @@ struct Flow<'u, 'a, 'p> {
     bare: bool,
 }
 impl<'a, 'p> Flow<'_, 'a, 'p> {
+    /// The square of a picture or a sign in the pill: 33 where it is 48 high, smaller in a lower one.
+    fn face(&self) -> f32 {
+        (self.h * 0.69).round().min(FACE)
+    }
     fn add(&mut self, w: f32, f: impl FnOnce(&mut Ui<'a, 'p>, Rect)) {
         let r = rect(self.x, self.y, w, self.h);
         if let Some(ui) = &mut self.ui {
@@ -109,6 +113,9 @@ fn lines(r: Rect) -> [Rect; 2] {
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
+    if i == Island::Pill && card_open(st, ctx) {
+        return super::card::size(st, ctx);
+    }
     let rest = at_rest(st, sh, ctx, i);
     match swollen(st, ctx).filter(|_| i == Island::Pill) {
         // All of what was under the pointer stays under it.
@@ -119,7 +126,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
 /// How large an island is while nobody points at it.
 pub fn at_rest(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
     let l = look::of(st);
-    let h = if i == Island::Pill { l.pill } else { l.island };
+    let h = crate::layout::rest(st, ctx.monitor, i);
     let mut f = Flow { ui: None, sh, c: look::palette(st, i), l, keys: KEYS, x: 0.0, y: 0.0, h, bare: false };
     island(&mut f, st, ctx, i);
     (f.x.ceil(), h)
@@ -127,6 +134,22 @@ pub fn at_rest(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
 /// How large the orb is in the pill of this screen, if that one has grown under the pointer.
 pub fn swollen(st: &State, ctx: Ctx) -> Option<f32> {
     st.swollen.filter(|s| s.monitor == ctx.monitor && crate::layout::pill_on_top(st, ctx.monitor)).map(|s| s.orb)
+}
+/// The pill of this screen is open as a card.
+pub fn card_open(st: &State, ctx: Ctx) -> bool {
+    st.cfg.bar.island && swollen(st, ctx).is_some()
+}
+/// How high the pill of this screen is, if it has grown under the pointer.
+pub fn grown_height(st: &State, ctx: Ctx) -> Option<f32> {
+    swollen(st, ctx).map(|orb| if st.cfg.bar.island { super::card::HIGH } else { swollen_height(orb) })
+}
+/// With music, and nothing to say, the island is only the cover and a few bars that move with it.
+pub fn tiny(st: &State) -> bool {
+    st.cfg.bar.island && crate::layout::high(st) && st.pill() == Pill::Media && talk(st).is_none()
+}
+/// Whether the pill at the top has two lines to say now.
+pub fn two_high(st: &State) -> bool {
+    talk(st).is_none() && !tiny(st) && !matches!(st.pill(), Pill::Idle | Pill::Timer | Pill::Mic)
 }
 pub fn swollen_height(orb: f32) -> f32 {
     (orb - SOFT + ROW + FOOT).ceil()
@@ -141,19 +164,24 @@ pub fn pill_width(st: &State, sh: &Shared, keys: usize) -> f32 {
 pub fn draw(ui: &mut Ui, i: Island) {
     ui.c = look::palette(ui.st, i);
     let (st, ctx, c, h) = (ui.st, ui.ctx, ui.c, ui.p.area().h);
+    if i == Island::Pill && card_open(st, ctx) {
+        return super::card::draw(ui, swollen(st, ctx).unwrap_or_default(), talk(st));
+    }
     let sh = ui.p.shared();
     if let Some(whole) = whole(st, i) {
         let a = ui.p.area();
         let undo = matches!(&st.toast, Some(t) if i == Island::Pill && st.pill() == Pill::Toast && matches!(t.to, To::Undo(_)));
-        let s = ui.spot(a, &whole.0, (a.h / 2.0).min(ROUND), whole.1);
-        s.alt = Act::Open(What::Menu(Menu::Bar));
+        let s = ui.spot(a, &whole.0, super::radius(&What::Island(i), a.h), whole.1);
+        s.alt = if i == Island::Desktop { Act::DeskClear(!st.cfg.looks.clear) } else { Act::Open(What::Menu(Menu::Bar)) };
         s.detail = detail(st, i);
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
         // Without words on it, it says them when pointed at.
         s.tip = match i {
             Island::Memory if !s.detail.is_empty() => Some(format!("{}: {}", whole.0, s.detail)),
             Island::Ai if st.cfg.ai.detail == Detail::Rings => Some(s.detail.clone()),
-            Island::Desktop => Some(whole.0),
+            Island::Desktop if st.cfg.looks.clear => Some(tr("Show desktop. Right-click brings the cards and the icons back").into()),
+            Island::Desktop => Some(tr("Show desktop. Right-click hides the cards and the icons").into()),
+            Island::Clock => Some(whole.0),
             // What is said below is what was understood, so there is no room for this.
             _ if undo => Some(tr("Click to undo").into()),
             _ => None,
@@ -202,7 +230,7 @@ fn words(st: &State) -> Option<(String, Option<String>)> {
     (st.pill() == Pill::Idle).then(|| (greeting(st), None))
 }
 /// As much of a text as two lines of this width hold.
-fn two_lines(sh: &Shared, s: &str, size: f32, w: f32) -> String {
+pub fn two_lines(sh: &Shared, s: &str, size: f32, w: f32) -> String {
     let fits = |s: &str| sh.measure(s, size, 600, Some(w)).1 <= sh.measure("x\ny", size, 600, Some(w)).1 + 0.5;
     if fits(s) {
         return s.into();
@@ -224,8 +252,10 @@ fn two_lines(sh: &Shared, s: &str, size: f32, w: f32) -> String {
 /// What is left of the pill while a window lies under it: the day as far as it has gone, bright, and the rest pale.
 pub fn line(ui: &mut Ui) {
     let (a, c) = (ui.p.area(), ui.c);
-    let gone = day::along(minutes(ui.st.now) as u16);
-    ui.p.fill(a, a.h / 2.0, c.accent.alpha(0.35));
+    let gone = day::along(smooth_core::pulse::minute(ui.st.now));
+    // At night none of the day has gone yet. It has to be seen then too.
+    let a = a.center(a.w - 24.0, 5.0);
+    ui.p.fill(a, a.h / 2.0, c.accent.alpha(0.55));
     if gone > 0.0 {
         ui.p.fill(rect(a.x, a.y, (a.w * gone).max(a.h), a.h), a.h / 2.0, c.accent);
     }
@@ -233,7 +263,7 @@ pub fn line(ui: &mut Ui) {
 
 /// The pill shows what goes on between him and the helper instead of what it would show, unless that is something that
 /// has just come in: a message, a code, a screenshot, a reminder, the volume. `None`: it shows what it always does.
-fn talk(st: &State) -> Option<String> {
+pub fn talk(st: &State) -> Option<String> {
     if !crate::layout::high(st) {
         return None;
     }
@@ -274,7 +304,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
             Pill::Toast => {
                 let t = st.toast.as_ref()?;
                 (
-                    format!("{}: {}. {}", t.note.app, t.note.title, t.note.body),
+                    format!("{}: {}", t.note.app, smooth_core::i18n::sentences(&[&t.note.title, &t.note.body])),
                     match &t.to {
                         To::Sender => Act::NoteOpen(t.note.id),
                         To::Thread(id) => Act::Agent(id.clone()),
@@ -295,11 +325,13 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
             Pill::Mic => (listening(st), Act::Talk),
+            Pill::Download { name, share } => (format!("{name}: {}", super::card::left_of(share)), Act::Url("shell:Downloads".into())),
             Pill::Due => {
                 let (r, more) = st.first_due()?;
                 let below = below_due(st, r, more);
-                (format!("{}: {}. {below}", tr("Reminder"), due_text(r)), Act::ReminderSeen(r.id))
+                (format!("{}: {}", tr("Reminder"), smooth_core::i18n::sentences(&[&due_text(r), &below])), Act::ReminderSeen(r.id))
             }
+            Pill::Work if st.flight.is_some() => (format!("{}: {}", who::wake(), crate::pilot::step(st.flight.as_ref()?)), Act::Open(What::Ask)),
             Pill::Work => {
                 let j = st.job()?;
                 (format!("{}: {}", who::wake(), step(st, j)), Act::Open(What::Ask))
@@ -318,7 +350,8 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
         Island::Desktop => Some((tr("Show desktop").into(), Act::Desktop)),
-        Island::Status | Island::Apps => None,
+        Island::Clock => Some((smooth_core::i18n::long_date(Date::of(st.now)) + ", " + &st.clock(minutes(st.now)), Act::Toggle(What::Home))),
+        Island::Status | Island::Signs | Island::Apps => None,
     }
 }
 
@@ -485,7 +518,12 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Pill => return pill(f, st),
         Island::Apps => return apps(f, st, ctx),
         Island::Desktop => return f.add(CORNER, |ui, r| ui.p.fill(r.center(2.0, 14.0), 1.0, c.dim)),
-        Island::Status => {
+        Island::Clock => {
+            f.gap(14.0);
+            f.sized(short(&st.clock(minutes(st.now))), short(&st.clock(20 * 60)), l.clock, 600, c.text);
+            return f.gap(14.0);
+        }
+        Island::Status | Island::Signs => {
             f.gap(16.0 - HALF);
             let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
                 let from = f.x;
@@ -500,7 +538,9 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     s.detail = detail;
                 }
             };
-            if let Some(w) = &st.weather {
+            // While its card is on the desktop it is not said twice, and at the top it has no place at all.
+            let told = i == Island::Signs || st.cfg.looks.desktop && st.cfg.looks.weather;
+            if let Some(w) = st.weather.as_ref().filter(|_| !told) {
                 chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), &mut |f| {
                     f.text(sky_glyph(w.sky, w.day), 16.0, 400, c.text);
                     f.gap(5.0);
@@ -509,7 +549,8 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             }
             // One click ends the listening for the wake word, and one brings it back. Never crossed out: that looked as if
             // the microphone itself were off, and a click on the middle listens all the same.
-            if hears() {
+            // One microphone at a time: while a program has it, the sign below says that, and nothing waits for the name then.
+            if hears() && st.call.is_none() && st.in_use.microphone.is_empty() {
                 let on = st.cfg.search.wake;
                 let says = if on { tr("Listening for “{}”. Click to stop") } else { tr("Click to listen for “{}”") }.replace("{}", who::wake());
                 chunk(f, who::wake(), says.clone(), Act::Set(Rc::new(|c| c.search.wake ^= true)), &mut |f| {
@@ -527,8 +568,26 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 tip(f, says);
             }
             let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
+            if let Some(call) = &st.call {
+                use smooth_platform::mic::Level;
+                let says = match call.level {
+                    Level::Talking => tr("You are talking"),
+                    Level::Quiet => tr("Open, and quiet"),
+                    Level::Muted => tr("Muted"),
+                };
+                chunk(f, tr("Microphone"), says.into(), Act::Open(What::Menu(Menu::Mic)), &mut |f| {
+                    let muted = call.level == Level::Muted;
+                    f.icon(if muted { g::MIC_OFF } else { g::MIC }, 15.0, if muted { c.bad } else { c.text });
+                    // Muted, there is no light and no room kept for one.
+                    if !muted {
+                        f.gap(4.0);
+                        let level = call.level;
+                        f.add(9.0, |ui, r| mic_dot(ui, level, r.center(8.0, 8.0)));
+                    }
+                });
+            }
             chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
-                if !st.in_use.microphone.is_empty() {
+                if st.call.is_none() && !st.in_use.microphone.is_empty() {
                     f.icon(g::MIC, 15.0, c.warn);
                     f.gap(7.0);
                 }
@@ -560,6 +619,9 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             let now = smooth_core::i18n::long_date(day) + ", " + &st.clock(minutes(st.now));
             chunk(f, tr("Home"), now.clone(), Act::Toggle(What::Home), &mut |f| {
                 f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), l.quiet, 400, c.dim);
+                if i == Island::Signs {
+                    return;
+                }
                 f.gap(5.8);
                 f.sized(short(&st.clock(minutes(st.now))), short(&st.clock(20 * 60)), l.clock, 600, c.text);
             });
@@ -707,6 +769,39 @@ pub fn level_color(c: &Palette, level: u8) -> Color {
     }
 }
 
+/// Full while he talks, a ring while the line is open and quiet; muted, the crossed microphone says it alone.
+fn mic_dot(ui: &mut Ui, level: smooth_platform::mic::Level, r: Rect) {
+    use smooth_platform::mic::Level;
+    let green = ui.c.good;
+    match level {
+        Level::Talking => {
+            ui.p.circle(r.cx(), r.cy(), r.w * 0.8, green.alpha(0.22));
+            ui.p.circle(r.cx(), r.cy(), r.w / 2.0, green);
+        }
+        Level::Quiet => ui.p.stroke(r.inset(0.75, 0.75), r.h / 2.0, 1.5, green),
+        Level::Muted => {}
+    }
+}
+
+/// Around the icon of the browser: a green ring that fills, one that turns where nobody knows how far it is, and a tick.
+fn download_ring(ui: &mut Ui, ring: crate::downloads::Ring, icon: Rect, cell: Rect) {
+    use crate::downloads::Ring;
+    let green = ui.c.good;
+    // As large as the island lets it.
+    let side = (icon.w * 1.3).min(2.0 * (icon.cy() - cell.y)).min(2.0 * (cell.bottom() - icon.cy()));
+    let around = icon.center(side, side);
+    let (x, y, radius, width) = (around.cx(), around.cy(), around.h * 0.41, around.h * 0.09);
+    match ring {
+        Ring::Turning => ui.out.sprites.push(Sprite { key: "download".into(), r: around, draw: Drawn::Turn(green, green.alpha(0.22)), magnify: false }),
+        Ring::Share(v) => {
+            // A soft light under it.
+            ui.p.circle(x, y, radius + width, green.alpha(0.10));
+            ui.p.ring(x, y, radius, width, v, green, green.alpha(0.22));
+        }
+        Ring::Done => ui.out.sprites.push(Sprite { key: "arrived".into(), r: icon, draw: Drawn::Arrived(green), magnify: false }),
+    }
+}
+
 fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     let (c, l) = (f.c, f.l);
     f.gap(ENDS);
@@ -731,11 +826,21 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             s.pic = s.drag.clone();
             let icon = r.center(l.icon, l.icon).offset(0.0, -l.up);
             let key = st.cfg.bar.icons.get(&t.id).unwrap_or(&t.id);
+            let name_again = name.clone();
             let draw = match ui.st.icon(key) {
                 Some(b) => Drawn::Icon(b, 1.0),
                 None => Drawn::Letter(name),
             };
             ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: true });
+            if let Some((_, ring, besides)) = st.ring.as_ref().filter(|r| r.0 == t.id) {
+                if !besides.is_empty() {
+                    if let Some(s) = ui.out.spots.last_mut() {
+                        s.label = format!("{}, {besides}", s.label);
+                        s.tip = Some(format!("{name_again}, {besides}"));
+                    }
+                }
+                download_ring(ui, *ring, icon, r);
+            }
             if st.starts(t) {
                 ui.out.pulses.push((t.id.clone(), rect(r.x, r.bottom() - 26.0, r.w, 26.0), c.accent));
             }
@@ -825,20 +930,66 @@ fn keys(t: &smooth_platform::media::Track, room: usize) -> Vec<(char, &'static s
 }
 
 /// Where the picture of a screenshot sits in the pill.
-pub fn shot_place(st: &State) -> Option<Rect> {
+pub fn shot_place(st: &State, high: f32) -> Option<Rect> {
     let p = st.stash.get(st.shot?.id)?.picture?;
-    let w = (SHOT_H * p.w as f32 / p.h.max(1) as f32).clamp(SHOT_H, 64.0).round();
-    Some(rect(SHOT_GAP, (look::of(st).pill - SHOT_H) / 2.0, w, SHOT_H))
+    let tall = SHOT_H.min(high - 10.0);
+    let w = (tall * p.w as f32 / p.h.max(1) as f32).clamp(tall, 64.0).round();
+    Some(rect(SHOT_GAP, (high - tall) / 2.0, w, tall))
 }
 
 fn pill(f: &mut Flow, st: &State) {
     let (c, l) = (f.c, f.l);
+    let face = f.face();
+    // The orb of the pill at the top: 38 where the pill is 48 high.
+    let ball = (f.h * 38.0 / 48.0).round().min(38.0);
+    if tiny(st) {
+        let Some(t) = &st.track else { return };
+        if st.turn == Turn::Greeting {
+            let o = crate::orb::state(st);
+            f.gap(6.0);
+            f.add(ball - 10.0, |ui, r| ui.out.orb = Some((r.center(ball, ball), o, st.pal.accent)));
+            f.gap(9.0);
+            f.text(&greeting(st), l.title, 600, c.text);
+            f.gap(18.0);
+            return;
+        }
+        f.gap((f.h - face) / 2.0);
+        f.add(face, |ui, r| {
+            let r = r.center(face, face);
+            match &st.cover {
+                Some(k) => ui.p.image(&k.1, r, (face / 3.0).round(), 1.0),
+                None => ui.picture(&IconRef::App(t.app.clone()), r),
+            }
+        });
+        if st.turn == Turn::Title {
+            f.gap(10.0);
+            // The strip with the signs has the height of one line.
+            let one = f.h <= crate::layout::CROWN_HIGH;
+            let line = if t.artist.is_empty() { t.title.clone() } else { format!("{} · {}", t.title, t.artist) };
+            let w = if one { f.sh.measure(&line, l.title, 600, None).0.ceil() + 2.0 } else { f.wide(&t.title, &t.artist) }.clamp(60.0, 240.0);
+            f.add(w, |ui, r| {
+                let [up, down] = lines(r);
+                if one {
+                    ui.text(&line, r, l.title, 600, c.text);
+                } else if t.artist.is_empty() {
+                    ui.text(&t.title, r, l.title, 600, c.text);
+                } else {
+                    ui.text(&t.title, up, l.title, 600, c.text);
+                    ui.text(&t.artist, down, l.more, 400, c.dim);
+                }
+            });
+        }
+        f.gap(15.0);
+        f.add(24.0, |ui, r| ui.out.wave = Some((r.center(24.0, 18.0), music_color(st))));
+        f.gap(17.0);
+        return;
+    }
     // The pill at the top begins with the orb.
     let high = crate::layout::high(st);
     if high && !f.bare {
         let o = crate::orb::state(st);
         f.gap(6.0);
-        f.add(28.0, |ui, r| ui.out.orb = Some((r.center(38.0, 38.0), o, st.pal.accent)));
+        f.add(ball - 10.0, |ui, r| ui.out.orb = Some((r.center(ball, ball), o, st.pal.accent)));
         if let Some(words) = talk(st) {
             f.gap(9.0);
             let w = f.sh.measure(&words, l.title, 600, None).0.ceil().min(300.0) + 2.0;
@@ -889,8 +1040,8 @@ fn pill(f: &mut Flow, st: &State) {
         Pill::Media => {
             let Some(t) = &st.track else { return };
             f.gap(7.0);
-            f.add(FACE, |ui, r| {
-                let r = r.center(FACE, FACE);
+            f.add(face, |ui, r| {
+                let r = r.center(face, face);
                 match &st.cover {
                     Some(k) => ui.p.image(&k.1, r, 10.0, 1.0),
                     None => ui.picture(&IconRef::App(t.app.clone()), r),
@@ -928,8 +1079,8 @@ fn pill(f: &mut Flow, st: &State) {
             let Some(t) = &st.timer else { return };
             let left = t.left().as_secs_f32();
             f.gap(7.0);
-            f.add(FACE, |ui, r| {
-                ui.p.ring(r.cx(), r.cy(), 13.5, 3.5, left / t.total.max(1) as f32, c.accent, c.track);
+            f.add(face, |ui, r| {
+                ui.p.ring(r.cx(), r.cy(), face * 0.41, 3.5, left / t.total.max(1) as f32, c.accent, c.track);
                 ui.p.icon(if t.focus { g::FOCUS } else { g::TIMER }, r, 12.0, c.dim);
             });
             f.gap(10.0);
@@ -958,9 +1109,9 @@ fn pill(f: &mut Flow, st: &State) {
         Pill::Toast => {
             let Some(Toast { note: n, .. }) = &st.toast else { return };
             f.gap(9.0);
-            f.add(FACE, |ui, r| match smooth_core::color::Color::parse(&n.body) {
-                _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r.center(FACE, FACE)),
-                Some(picked) => ui.p.fill(r.center(FACE, FACE), 10.0, picked),
+            f.add(face, |ui, r| match smooth_core::color::Color::parse(&n.body) {
+                _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r.center(face, face)),
+                Some(picked) => ui.p.fill(r.center(face, face), 10.0, picked),
                 None if n.app == smooth_core::APP => super::welcome::mark(ui, r.center(26.0, 26.0)),
                 None => ui.p.icon(g::BELL, r, 20.0, c.dim),
             });
@@ -976,7 +1127,7 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap(9.0);
         }
         Pill::Shot => {
-            let Some((shot, item, place)) = st.shot.and_then(|s| Some((s, st.stash.get(s.id)?, shot_place(st)?))) else { return };
+            let Some((shot, item, place)) = st.shot.and_then(|s| Some((s, st.stash.get(s.id)?, shot_place(st, f.h)?))) else { return };
             f.gap(SHOT_GAP);
             f.add(place.w, |ui, r| {
                 let r = r.center(place.w, place.h);
@@ -1014,47 +1165,74 @@ fn pill(f: &mut Flow, st: &State) {
         Pill::Due => {
             let Some((r, more)) = st.first_due() else { return };
             f.gap(7.0);
-            f.add(FACE, |ui, r| ui.p.icon(g::BELL, r, 19.0, c.warn));
+            f.add(face, |ui, r| ui.p.icon(g::BELL, r, 19.0, c.warn));
             f.gap(8.0);
             let (title, below) = (due_text(r).replace('\n', " "), below_due(st, r, more));
             f.two(f.wide(&title, &below).clamp(60.0, 260.0), (&title, c.text), (&below, c.dim));
             f.gap(20.0);
         }
         Pill::Work => {
-            let Some(j) = st.job() else { return };
-            let works = j.answer.is_none() && !j.step.is_empty();
+            // Work inside a program looks like any other job.
+            let flight = st.flight.as_ref();
+            let job = st.job().filter(|_| flight.is_none());
+            let (works, answer, since) = match (flight, job) {
+                (Some(f), _) => (f.phase == crate::pilot::Phase::Works, &None, f.since),
+                (None, Some(j)) => (j.answer.is_none() && !j.step.is_empty(), &j.answer, j.since),
+                (None, None) => return,
+            };
             f.gap(7.0);
             // With the orb there, it is the one that turns.
-            f.add(if high { 0.0 } else { FACE }, |ui, r| {
+            f.add(if high { 0.0 } else { face }, |ui, r| {
                 if high {
                     return;
                 }
-                let (sign, colour) = match &j.answer {
+                let (sign, colour) = match answer {
                     Some(Ok(_)) => (g::CHECK, c.good),
                     Some(Err(_)) => (g::CLOSE, c.warn),
                     None => (g::CLOCK, c.dim),
                 };
                 if works {
-                    ui.out.sprites.push(Sprite { key: "turn".into(), r: r.center(FACE, FACE), draw: Drawn::Turn(c.accent, c.track), magnify: false });
+                    ui.out.sprites.push(Sprite { key: "turn".into(), r: r.center(face, face), draw: Drawn::Turn(c.accent, c.track), magnify: false });
                 } else {
                     ui.p.icon(sign, r, 18.0, colour);
                 }
             });
             f.gap(10.0);
             let name = who::wake();
-            let (title, below) = (step(st, j).replace('\n', " "), if works { format!("{name}, {}", countdown(j.since.elapsed().as_secs() as i64)) } else { name.into() });
+            let title = flight.map(crate::pilot::step).or(job.map(|j| step(st, j))).unwrap_or_default().replace('\n', " ");
+            let below = if works { format!("{name}, {}", countdown(since.elapsed().as_secs() as i64)) } else { name.into() };
             f.two(f.wide(&title, &below).clamp(60.0, 260.0), (&title, c.text), (&below, c.dim));
             f.gap(20.0);
-            if j.answer.is_none() {
-                let id = j.id;
+            if answer.is_none() {
+                let stop = job.map_or(Act::PilotStop, |j| Act::WorkStop(j.id));
                 f.add(27.0, |ui, r| {
                     let r = r.center(27.0, 27.0);
                     ui.p.fill(r, 9.0, c.track);
                     ui.p.fill(r.center(10.0, 10.0), 2.0, c.text);
-                    ui.spot(r, tr("Stop"), 9.0, Act::WorkStop(id)).alt = Act::Open(What::Menu(Menu::Bar));
+                    ui.spot(r, tr("Stop"), 9.0, stop).alt = Act::Open(What::Menu(Menu::Bar));
                 });
                 f.gap(10.0);
             }
+        }
+        Pill::Download { name, share } => {
+            f.gap(7.0);
+            f.add(face, |ui, r| {
+                match share {
+                    Some(v) => ui.p.ring(r.cx(), r.cy(), face * 0.39, 3.2, v, c.accent, c.track),
+                    // Nobody knows how far it is, so it only turns.
+                    None => ui.out.sprites.push(Sprite { key: "turn".into(), r: r.center(face, face), draw: Drawn::Turn(c.accent, c.track), magnify: false }),
+                }
+                ui.p.icon(g::DOWNLOAD, r, 12.0, c.dim);
+            });
+            f.gap(10.0);
+            let below = super::card::left_of(share);
+            let w = f.wide(&name, &below).clamp(110.0, 260.0);
+            f.two(w, (&name, c.text), (&below, c.dim));
+            f.gap(10.0);
+            f.add(30.0, |ui, r| {
+                ui.icon_button(r.center(30.0, 30.0), g::CLOSE, tr("Dismiss"), Act::DownloadHide);
+            });
+            f.gap(9.0);
         }
         Pill::Volume => {
             let v = if st.sound.muted { 0.0 } else { st.sound.volume };

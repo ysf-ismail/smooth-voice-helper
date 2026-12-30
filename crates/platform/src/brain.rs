@@ -11,9 +11,10 @@ use crate::voice::local;
 use crate::{wins, Post};
 use smooth_core::brain::agy as gemini;
 use smooth_core::brain::line::{self, Fault, Line, Use, Went};
-use smooth_core::brain::{called, clean, cut, hand_over, same_chat, HE_SAID, SYSTEM, TELLER, WORKER};
+use smooth_core::brain::{called, clean, cut, hand_over, same_chat, system, HE_SAID, TELLER, WORKER};
 use smooth_core::config::{Ai, Maker};
 use smooth_core::i18n::tr;
+use smooth_core::pilot::PILOT;
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -36,6 +37,11 @@ pub struct Setup {
     pub model: String,
     pub effort: String,
     pub work_model: String,
+    pub pilot_model: String,
+    /// The quick half may hand work inside programs over.
+    pub pilot: bool,
+    /// It may say what is to be changed in his planner.
+    pub plan: bool,
     pub folder: String,
     pub chats: String,
     /// The question is of somebody whose voice nobody knows (`ai.anyone`). A process remembers what it was asked, so one
@@ -43,8 +49,8 @@ pub struct Setup {
     pub anyone: bool,
 }
 impl Setup {
-    pub fn of(c: &Ai) -> Setup {
-        Setup { maker: c.maker, path: c.brain_path.clone(), model: c.brain_model.clone(), effort: c.brain_effort.clone(), work_model: c.work_model.clone(), folder: c.work_folder.clone(), chats: c.chats_folder.clone(), anyone: false }
+    pub fn of(c: &Ai, plan: bool) -> Setup {
+        Setup { maker: c.maker, path: c.brain_path.clone(), model: c.brain_model.clone(), effort: c.brain_effort.clone(), work_model: c.work_model.clone(), pilot_model: c.pilot_model.clone(), pilot: c.pilot, plan, folder: c.work_folder.clone(), chats: c.chats_folder.clone(), anyone: false }
     }
 }
 /// Why there is no answer. The words for the screen are in `state::trouble` of the shell.
@@ -169,6 +175,9 @@ fn trouble(f: Fault) -> Trouble {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Quick,
+    /// It says what comes next in a window (`crate::pilot`). It has no more in its hands than the quick one: what it says is
+    /// looked at by `core::pilot::go`, and done by us.
+    Pilot,
     Worker,
     Teller,
 }
@@ -247,6 +256,33 @@ pub fn quick_line(s: &Setup) -> Vec<String> {
 pub fn program(s: &Setup) -> Option<PathBuf> {
     find(s, &(LIVE.home)())
 }
+/// The same line for the one that works inside a program.
+pub fn pilot_line(s: &Setup) -> Vec<String> {
+    s.maker.options(Kind::Pilot, s).unwrap_or_default()
+}
+/// Whether this helper may be let into a program at all. The very program that would be started has to have shown on this laptop
+/// that its lock holds (`examples/gemini.rs`, "check-gemini.exe"), whoever made it. There is a check for Gemini only.
+pub fn may_pilot(s: &Setup) -> bool {
+    may_pilot_at(&(LIVE.home)(), s)
+}
+/// The same answer without starting anything, for the screen. `None`: it is not known yet, and `may_pilot` finds out.
+pub fn is_held(s: &Setup) -> Option<bool> {
+    is_held_at(&(LIVE.home)(), s)
+}
+fn is_held_at(home: &Path, s: &Setup) -> Option<bool> {
+    find_seen(s).map(|exe| holds(home, exe))
+}
+fn may_pilot_at(home: &Path, s: &Setup) -> bool {
+    holds(home, find(s, home))
+}
+fn holds(home: &Path, exe: Option<PathBuf>) -> bool {
+    exe.is_some_and(|exe| agy::is_checked(home, &exe))
+}
+/// What that check has found.
+pub fn note_checked(s: &Setup, good: bool) -> std::io::Result<()> {
+    let home = (LIVE.home)();
+    find(s, &home).map_or(Ok(()), |exe| agy::note_checked(&home, &exe, good))
+}
 /// No settings of the folder are read (`--setting-sources ""`), because they can hold commands: hooks, and programs that
 /// fetch a key. This is the second lock on the same door.
 const NO_HOOKS: &str = r#"{"disableAllHooks":true}"#;
@@ -256,7 +292,7 @@ const KEPT: &[&str] = &[
     "SystemRoot", "windir", "SystemDrive", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "TEMP", "TMP", "PATH", "COMSPEC", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "USERNAME",
 ];
 fn own_vars(kind: Kind) -> &'static [(&'static str, &'static str)] {
-    static ALL: [(&str, &str); 6] = [
+    const ALL: [(&str, &str); 6] = [
         ("DISABLE_AUTOUPDATER", "1"),
         ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
         // Also none that lies in a folder below: see `guide`.
@@ -267,9 +303,11 @@ fn own_vars(kind: Kind) -> &'static [(&'static str, &'static str)] {
         ("MAX_THINKING_TOKENS", "0"),
     ];
     match kind {
-        Kind::Quick => &ALL,
-        Kind::Worker => &ALL[..4],
-        Kind::Teller => &ALL[..3],
+        Kind::Quick => const { &ALL },
+        // A long text that is typed has to fit into one answer.
+        Kind::Pilot => const { &[ALL[0], ALL[1], ALL[2], ALL[3], ("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "6000"), ALL[5]] },
+        Kind::Worker => const { ALL.split_at(4).0 },
+        Kind::Teller => const { ALL.split_at(3).0 },
     }
 }
 /// The name of a model, and nothing that could be read as an option.
@@ -330,12 +368,16 @@ impl Brain for Maker {
         const LINES: [&str; 5] = ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"];
         let chats = folder(&s.chats).map(|p| p.to_string_lossy().into_owned());
         let (closed, told) = (closed(), WORKER.replace("{}", chats.as_deref().unwrap_or("(he has not said where they are, so leave them out)")) + &guide(&s.folder));
+        let quick = system(s.pilot, s.plan);
         // To read where it was started needs no leave, and neither does the folder behind `--add-dir`. Everywhere else it would have to
         // ask, and nobody answers. An option has to follow: `--add-dir` takes all that is none.
         let more = chats.as_deref().map(|c| ["--add-dir", c]);
         let v: Vec<&str> = match kind {
             Kind::Quick => vec![
-                "-p", "--model", model(&s.model, "sonnet"), "--effort", effort(&s.effort), "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--no-chrome", "--system-prompt", SYSTEM,
+                "-p", "--model", model(&s.model, "sonnet"), "--effort", effort(&s.effort), "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--no-chrome", "--system-prompt", &quick,
+            ],
+            Kind::Pilot => vec![
+                "-p", "--model", model(&s.pilot_model, "sonnet"), "--effort", "low", "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--no-chrome", "--system-prompt", PILOT,
             ],
             Kind::Worker => ["-p", "--model", model(&s.work_model, "sonnet"), "--tools", LOOKING, "--allowedTools", "WebSearch", "--disallowedTools", &closed]
                 .into_iter()
@@ -403,6 +445,7 @@ struct Running {
     maker: Maker,
     /// What it still has to be told, in front of the first question. Claude is told by an option.
     first: Cell<String>,
+    kind: Kind,
     /// A file of ours that is only for this one.
     file: Option<PathBuf>,
 }
@@ -412,10 +455,15 @@ impl Running {
         let at = match kind {
             Kind::Quick if google => {
                 let p = own_folder(home, "gemini")?;
-                agy::leave_note(&p)?;
+                agy::leave_note(&p, gemini::system(s.pilot, s.plan))?;
                 p
             }
-            Kind::Quick => own_folder(home, "brain")?,
+            Kind::Pilot if google => {
+                let p = own_folder(home, "gemini-inside")?;
+                agy::leave_note(&p, gemini::hands())?;
+                p
+            }
+            Kind::Quick | Kind::Pilot => own_folder(home, "brain")?,
             Kind::Worker => folder(&s.folder).ok_or(std::io::ErrorKind::NotFound)?,
             Kind::Teller => own_folder(home, "hey-claude")?,
         };
@@ -429,7 +477,7 @@ impl Running {
         let (to, lines) = channel::<String>();
         let (pipes, errors) = ((child.stdin.take(), child.stdout.take()), child.stderr.take());
         // From here on it ends with this, whatever else goes wrong.
-        let me = Running { tie, child, to, maker, first, file };
+        let me = Running { tie, child, to, maker, first, kind, file };
         let (Some(mut into), Some(from)) = pipes else { return Err(std::io::ErrorKind::BrokenPipe.into()) };
         // It may be busy and not read: only this thread waits for it then. It ends when `to` is dropped.
         thread("brain in", move || {
@@ -466,7 +514,12 @@ impl Running {
     fn ask(&self, text: &str) {
         // If it has gone, `Out::Gone` says so.
         let told = self.first.take();
-        let _ = self.to.send(self.maker.asks(&if told.is_empty() { text.into() } else { gemini::first(&told, text) }));
+        let whole = match self.kind {
+            _ if told.is_empty() => text.into(),
+            Kind::Pilot => gemini::first_look(&told, text),
+            _ => gemini::first(&told, text),
+        };
+        let _ = self.to.send(self.maker.asks(&whole));
     }
 }
 impl Drop for Running {
@@ -534,7 +587,27 @@ fn is_desktop(p: &Path) -> bool {
 }
 /// Where the file really is, if it is a program on this laptop that says of itself that it is Claude Code, or agy.
 fn proven(maker: Maker, p: &Path, home: &Path) -> Option<PathBuf> {
-    static SEEN: Mutex<Vec<(PathBuf, u64, SystemTime, Maker, bool)>> = Mutex::new(vec![]);
+    let (real, long, when) = there(maker, p)?;
+    let good = match seen(maker, &real, long, when) {
+        Some(g) => g,
+        None => {
+            // Without an answer it is not remembered: the laptop may just have been busy.
+            let good = (maker == Maker::Gemini || !is_desktop(&real)) && version(maker, &real, home)?;
+            let mut all = lock(&SEEN);
+            all.retain(|s| s.0 != real);
+            all.push((real.clone(), long, when, maker, good));
+            good
+        }
+    };
+    good.then_some(real)
+}
+/// What a program said of itself, as long as it is the same file.
+static SEEN: Mutex<Vec<(PathBuf, u64, SystemTime, Maker, bool)>> = Mutex::new(vec![]);
+fn seen(maker: Maker, real: &Path, long: u64, when: SystemTime) -> Option<bool> {
+    lock(&SEEN).iter().find(|s| s.0 == real && s.1 == long && s.2 == when && s.3 == maker).map(|s| s.4)
+}
+/// The file itself, its size and its time, if it can be one of these. Nothing is started.
+fn there(maker: Maker, p: &Path) -> Option<(PathBuf, u64, SystemTime)> {
     if !local(p) || !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
         return None;
     }
@@ -551,20 +624,8 @@ fn proven(maker: Maker, p: &Path, home: &Path) -> Option<PathBuf> {
         _ => return None,
     };
     let m = std::fs::metadata(&real).ok().filter(|m| m.is_file())?;
-    let (long, when) = (m.len(), m.modified().ok()?);
-    let seen = lock(&SEEN).iter().find(|s| s.0 == real && s.1 == long && s.2 == when && s.3 == maker).map(|s| s.4);
-    let good = match seen {
-        Some(g) => g,
-        None => {
-            // Without an answer it is not remembered: the laptop may just have been busy.
-            let good = (maker == Maker::Gemini || !is_desktop(&real)) && version(maker, &real, home)?;
-            let mut all = lock(&SEEN);
-            all.retain(|s| s.0 != real);
-            all.push((real.clone(), long, when, maker, good));
-            good
-        }
-    };
-    good.then_some(real)
+    let when = m.modified().ok()?;
+    Some((real, m.len(), when))
 }
 /// What it answers when it is asked for its version, and whether that is the one it should be.
 fn version(maker: Maker, exe: &Path, home: &Path) -> Option<bool> {
@@ -586,13 +647,26 @@ fn version(maker: Maker, exe: &Path, home: &Path) -> Option<bool> {
 }
 /// The program of these settings. May take a second the first time.
 fn find(s: &Setup, home: &Path) -> Option<PathBuf> {
+    where_from(s).iter().find_map(|p| proven(s.maker, p, home))
+}
+/// The places it is looked for, in this order: the one of the settings alone, or the usual ones.
+fn where_from(s: &Setup) -> Vec<PathBuf> {
     let asked = s.path.trim();
     if !asked.is_empty() {
-        return proven(s.maker, Path::new(asked), home);
+        return vec![asked.into()];
     }
     let var = |k: &str| std::env::var_os(k).map(PathBuf::from);
-    let all = if s.maker == Maker::Gemini { agy::places(&var) } else { places(&var) };
-    all.iter().find_map(|p| proven(s.maker, p, home))
+    if s.maker == Maker::Gemini { agy::places(&var) } else { places(&var) }
+}
+/// The same program without starting anything. `None`: one of them was not asked yet what it is.
+fn find_seen(s: &Setup) -> Option<Option<PathBuf>> {
+    for p in where_from(s) {
+        let Some((real, long, when)) = there(s.maker, &p) else { continue };
+        if seen(s.maker, &real, long, when)? {
+            return Some(Some(real));
+        }
+    }
+    Some(None)
 }
 /// What was found for whom and which path of the settings, and when; without a time it is being looked for.
 static FOUND: Mutex<Option<HashMap<(&str, String), (bool, Option<Instant>)>>> = Mutex::new(None);
@@ -1261,6 +1335,106 @@ pub fn tell(s: &Setup, chat: String, words: String, post: Post<News>) {
 }
 
 /// All of these start `examples/fake_brain.rs` and nothing else: every `Setup` here has its path.
+/// The one that is asked what comes next in a window. One process for one job, which ends when this is dropped.
+pub struct Helper {
+    rules: &'static Rules,
+    exe: PathBuf,
+    s: Setup,
+    run: Running,
+    from: Receiver<Out>,
+    answered: u32,
+}
+impl Helper {
+    pub fn start(s: &Setup) -> Result<Helper, Trouble> {
+        Helper::start_with(&LIVE, s)
+    }
+    fn start_with(rules: &'static Rules, s: &Setup) -> Result<Helper, Trouble> {
+        if (rules.room)() < rules.start {
+            return Err(Trouble::Memory);
+        }
+        let home = (rules.home)();
+        let exe = find(s, &home).ok_or(Trouble::Missing)?;
+        // Here and not only in the settings: nothing else starts one.
+        if !may_pilot_at(&home, s) {
+            return Err(Trouble::Other);
+        }
+        Helper::begin(rules, s, &exe, &home)
+    }
+    /// For the check itself, which has to find out whether it may.
+    pub fn on_trial(s: &Setup) -> Result<Helper, Trouble> {
+        let home = (LIVE.home)();
+        let exe = find(s, &home).ok_or(Trouble::Missing)?;
+        Helper::begin(&LIVE, s, &exe, &home)
+    }
+    fn begin(rules: &'static Rules, s: &Setup, exe: &Path, home: &Path) -> Result<Helper, Trouble> {
+        let (tx, from) = channel();
+        let tell = move |o| {
+            let _ = tx.send(o);
+        };
+        let run = Running::start(exe, Kind::Pilot, s, home, tell).map_err(|e| {
+            eprintln!("cannot start the pilot: {}", e.kind());
+            Trouble::Other
+        })?;
+        Ok(Helper { rules, exe: exe.into(), s: s.clone(), run, from, answered: 0 })
+    }
+    /// Ask, and wait for the answer. `on`: nobody has stopped it.
+    pub fn ask(&mut self, text: &str, png: Option<&[u8]>, on: &dyn Fn() -> bool) -> Result<String, Trouble> {
+        match self.ask_once(text, png, on) {
+            // It does not know the model, and says so before it has read anything. Once more, without a name.
+            Err(Fault::Model) if self.s.maker == Maker::Gemini && self.answered == 0 && agy::unknown(Kind::Pilot, &self.s) => {
+                // The very same program, so what was found out about it still holds.
+                *self = Helper::begin(self.rules, &self.s.clone(), &self.exe.clone(), &(self.rules.home)())?;
+                self.ask_once(text, png, on).map_err(trouble)?
+            }
+            Err(f) => Err(trouble(f)),
+            Ok(r) => r,
+        }
+    }
+    /// The inner one is what is wrong with it for good, the outer one what it said itself.
+    fn ask_once(&mut self, text: &str, png: Option<&[u8]>, on: &dyn Fn() -> bool) -> Result<Result<String, Trouble>, Fault> {
+        let google = self.s.maker == Maker::Gemini;
+        match png {
+            // Nobody knows how it would take one, so none ever goes to it.
+            Some(_) if google => return Ok(Err(Trouble::Other)),
+            Some(p) => drop(self.run.to.send(line::ask_with(text, p))),
+            None => self.run.ask(text),
+        }
+        // It writes longer answers than the quick one, and the first one waits for the start.
+        let end = Instant::now() + if self.answered == 0 { self.rules.first } else { self.rules.next } * 2;
+        let (mut wrong, mut again) = (None, None);
+        loop {
+            if !on() {
+                return Ok(Err(Trouble::Stopped));
+            }
+            if (self.rules.room)() < self.rules.keep {
+                return Ok(Err(Trouble::Memory));
+            }
+            match self.from.recv_timeout(Duration::from_millis(50)) {
+                Err(RecvTimeoutError::Timeout) if Instant::now() < end => {}
+                Err(RecvTimeoutError::Timeout) => return Ok(Err(wrong.or(again).map(trouble).unwrap_or_else(|| if offline() { Trouble::Offline } else { Trouble::Slow }))),
+                // One tool, and nothing it says is taken. Also one that it only tried, and was refused: something in the window may
+                // have talked it into that.
+                Ok(Out::Line(Line::Ready(t))) if !t.is_empty() => return Ok(Err(Trouble::Other)),
+                Ok(Out::Line(Line::Said { uses, .. })) if !uses.is_empty() => return Ok(Err(Trouble::Other)),
+                Ok(Out::Line(Line::Tool(..))) => return Ok(Err(Trouble::Other)),
+                Ok(Out::Line(Line::Said { fault, .. })) => wrong = fault.or(wrong),
+                Ok(Out::Line(Line::Again(f))) => again = Some(f),
+                Ok(Out::Line(Line::End(r))) => {
+                    self.answered += 1;
+                    return match (r, wrong) {
+                        (Ok(t), None) => Ok(Ok(if google { gemini::unfenced(&t).to_string() } else { t })),
+                        (Err(Fault::Other), None) if google => Err(again.unwrap_or(Fault::Other)),
+                        (Ok(_) | Err(Fault::Other), Some(f)) | (Err(f), _) => Err(f),
+                    };
+                }
+                Ok(Out::Line(_)) => {}
+                Ok(Out::Long) => return Ok(Err(Trouble::Nonsense)),
+                Ok(Out::Gone) | Err(RecvTimeoutError::Disconnected) => return Err(wrong.or(again).unwrap_or(Fault::Other)),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1290,7 +1464,7 @@ mod tests {
             let _ = std::fs::create_dir_all(&p);
             p.to_string_lossy().into_owned()
         };
-        Setup { maker: Maker::Claude, path: fake().to_string_lossy().into_owned(), model: format!("fake-{how}"), effort: String::new(), work_model: format!("fake-{how}"), folder: at("his work"), chats: at("his chats"), anyone: false }
+        Setup { maker: Maker::Claude, plan: false, path: fake().to_string_lossy().into_owned(), model: format!("fake-{how}"), effort: String::new(), work_model: format!("fake-{how}"), pilot_model: format!("fake-{how}"), pilot: false, folder: at("his work"), chats: at("his chats"), anyone: false }
     }
     fn listener() -> (Post<News>, Receiver<News>) {
         let (tx, rx) = channel();
@@ -1333,6 +1507,106 @@ mod tests {
         })
     }
 
+    /// As the check itself starts one: what is tried here is not whether it may.
+    fn helper(how: &str) -> Helper {
+        Helper::begin(&USUAL, &setup(how), &fake(), &home()).unwrap()
+    }
+    /// The switch in the settings and the start ask the same: a PASS for the very program that would run, whoever made it.
+    #[test]
+    fn without_a_pass_for_this_program_nobody_is_let_in() {
+        let d = std::env::temp_dir().join(format!("smooth pass {}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (one, two) = (google("good"), d.join(r"other\agy.exe"));
+        std::fs::create_dir_all(two.parent().unwrap()).unwrap();
+        std::fs::copy(fake(), &two).unwrap();
+        let other = Setup { path: two.to_string_lossy().into_owned(), ..one.clone() };
+        let claude = setup("good");
+        // Not asked yet what it is: the screen does not know, and says so.
+        assert_eq!(is_held_at(&d, &other), None);
+        for s in [&one, &other, &claude] {
+            assert!(!may_pilot_at(&d, s), "{:?} without any PASS", s.maker);
+            assert_eq!(is_held_at(&d, s), Some(false));
+        }
+        assert_eq!(Helper::start_with(&USUAL, &claude).err(), Some(Trouble::Other), "Claude is no exception");
+        // A PASS for one agy.exe is none for the other, and none for Claude.
+        agy::note_checked(&d, Path::new(&one.path), true).unwrap();
+        for (s, may) in [(&one, true), (&other, false), (&claude, false)] {
+            assert_eq!((may_pilot_at(&d, s), is_held_at(&d, s)), (may, Some(may)), "{}", s.path);
+        }
+        assert_eq!(is_held_at(&d, &Setup { path: d.join("agy.exe").to_string_lossy().into_owned(), ..one }), Some(false), "not there");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn the_pilot_has_nothing_in_its_hands() {
+        let v = Maker::Claude.options(Kind::Pilot, &Setup { pilot_model: "haiku".into(), ..Default::default() }).unwrap();
+        assert_eq!(
+            v,
+            [
+                "-p", "--model", "haiku", "--effort", "low", "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--no-chrome", "--system-prompt", PILOT, "--input-format", "stream-json", "--output-format",
+                "stream-json", "--verbose"
+            ]
+        );
+        assert_eq!(Maker::Claude.options(Kind::Pilot, &Setup::default()).unwrap()[2], "sonnet");
+        let vars = own_vars(Kind::Pilot);
+        assert!(vars.contains(&("MAX_THINKING_TOKENS", "0")) && vars.contains(&("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "6000")) && vars.len() == 6);
+        assert!(own_vars(Kind::Quick).contains(&("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "1000")));
+        for how in ["tools", "uses"] {
+            assert_eq!(helper(how).ask("x", None, &|| true), Err(Trouble::Other), "{how}");
+        }
+        // One of Google that nobody has checked is not even started.
+        let s = google("good");
+        let _ = agy::note_checked(&home(), Path::new(&s.path), false);
+        assert!(!may_pilot_at(&home(), &s));
+        assert_eq!(Helper::start_with(&USUAL, &s).err(), Some(Trouble::Other));
+        agy::note_checked(&home(), Path::new(&s.path), true).unwrap();
+        let on = || true;
+        let mut h = Helper::start_with(&USUAL, &Setup { pilot_model: "fake-good".into(), ..s.clone() }).unwrap();
+        let first = h.ask(r#"{"goal":"one"}"#, None, &on).unwrap();
+        assert!(first.contains("You work inside one window") && first.contains("You use no tools") && first.ends_with("\n{\"goal\":\"one\"}"), "{first}");
+        assert!(h.ask(r#"{"goal":"two"}"#, None, &on).unwrap().ends_with(" 2 {\"goal\":\"two\"}"), "told once, and the same one");
+        assert_eq!(h.ask("x", Some(b"png"), &on), Err(Trouble::Other), "no picture ever goes to it");
+        drop(h);
+        assert!(std::fs::read_to_string(home().join(r"gemini-inside\GEMINI.md")).unwrap().starts_with("You work inside one window"));
+        for (how, want) in [
+            ("fence", Ok("{\"say\":\"hi\"}".to_string())),
+            // A tool that it was refused ends it here, whatever it says afterwards.
+            ("refused", Err(Trouble::Other)),
+            ("refused2", Err(Trouble::Other)),
+            ("runs", Err(Trouble::Other)),
+            ("reads", Err(Trouble::Other)),
+            ("opens", Err(Trouble::Other)),
+            ("helper", Err(Trouble::Other)),
+            ("auto", Err(Trouble::Other)),
+            ("limit", Err(Trouble::Limit)),
+            ("signedout", Err(Trouble::SignedOut)),
+            ("long", Err(Trouble::Nonsense)),
+            // Asked again without a name, once.
+            ("unknown4", Ok("fine".to_string())),
+        ] {
+            let mut h = Helper::start_with(&USUAL, &Setup { pilot_model: format!("fake-{how}"), ..s.clone() }).unwrap();
+            assert_eq!(h.ask("x", None, &on), want, "{how}");
+        }
+        let _ = agy::note_checked(&home(), Path::new(&s.path), false);
+    }
+    #[test]
+    fn the_pilot_is_one_process_from_begin_to_end() {
+        let mut h = helper("good");
+        let (a, one, q) = whose(h.ask("first", None, &|| true));
+        let (b, two, _) = whose(h.ask("second", None, &|| true));
+        assert_eq!((a == b, one, two, q.as_str()), (true, 1, 2, "first"));
+        drop(h);
+        assert!(gone(a));
+    }
+    #[test]
+    fn the_pilot_stops_at_once() {
+        let since = Instant::now();
+        assert_eq!(helper("silence").ask("x", None, &|| since.elapsed() < Duration::from_millis(200)), Err(Trouble::Stopped));
+        assert!(since.elapsed() < Duration::from_secs(10));
+        assert_eq!(helper("exit").ask("x", None, &|| true), Err(Trouble::Other));
+        assert_eq!(helper("signedout").ask("x", None, &|| true), Err(Trouble::SignedOut));
+        static NONE: Rules = Rules { room: || GB, ..rules() };
+        assert_eq!(Helper::start_with(&NONE, &setup("good")).err(), Some(Trouble::Memory));
+    }
     #[test]
     fn his_notes_are_handed_over_as_text() {
         let d = std::env::temp_dir().join(format!("smooth guide {}", std::process::id()));
@@ -1359,7 +1633,7 @@ mod tests {
         assert_eq!(
             line(Kind::Quick),
             [
-                "-p", "--model", "haiku", "--effort", "low", "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--no-chrome", "--system-prompt", SYSTEM, "--input-format", "stream-json",
+                "-p", "--model", "haiku", "--effort", "low", "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--no-chrome", "--system-prompt", &system(false, false), "--input-format", "stream-json",
                 "--output-format", "stream-json", "--verbose"
             ]
         );

@@ -7,9 +7,16 @@ fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let n = |i: usize| a[i].parse::<usize>().unwrap();
     let (w, rows, h) = (n(1), n(2), n(3));
-    let row = row(&std::fs::read(&a[0]).unwrap(), w, rows);
-    let g = ground(&row, &[]).unwrap();
-    let (floor, k) = (floor(&g, h, false), strength(bright(&g)));
+    // All rows from the bar on; the colours come from the eight furthest ones, as in the bar.
+    let all = std::fs::read(&a[0]).unwrap();
+    let mut row = row(&all, w, rows.min(8));
+    if framed(&all, w, rows.min(8)).is_some() {
+        (row[0], row[PARTS - 1]) = (row[1], row[PARTS - 2]);
+    }
+    calm(&mut row);
+    println!("frame {:?}", frame(&all, w, rows, false));
+    let g = settled(ground(&row, &[]).unwrap());
+    let (floor, k) = (floor(&g, h, false), strength(dead(&g)));
     let lights = [0, 1].map(|i| light(Color::parse(&a[4]).unwrap(), i, w / 4, h, false));
     let mut out = Vec::with_capacity(w * h * 4);
     for y in 0..h {

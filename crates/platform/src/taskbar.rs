@@ -181,6 +181,25 @@ pub fn settle() {
     }
 }
 
+/// An edge of the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum At {
+    Left,
+    Top,
+    Right,
+    Bottom,
+}
+/// Where a strip of that size is along an edge: `left, top, right, bottom`.
+fn along(m: &crate::util::Monitor, at: At, size: i32) -> (i32, i32, i32, i32) {
+    let (l, t, r, b) = (m.x, m.y, m.x + m.w, m.y + m.h);
+    match at {
+        At::Left => (l, t, l + size, b),
+        At::Top => (l, t, r, t + size),
+        At::Right => (r - size, t, r, b),
+        At::Bottom => (l, b - size, r, b),
+    }
+}
+
 /// Reserves a strip along the screen edge, so maximised windows do not go under the bar.
 pub struct Strip {
     hwnd: isize,
@@ -194,10 +213,15 @@ impl Strip {
         });
         Strip { hwnd }
     }
-    pub fn set(&self, m: &crate::util::Monitor, top: bool, height: i32) {
-        let (from, to) = if top { (m.y, m.y + height) } else { (m.y + m.h - height, m.y + m.h) };
-        let edge = if top { ABE_TOP } else { ABE_BOTTOM };
-        let strip = [self.hwnd as i64, edge as i64, m.x as i64, from as i64, (m.x + m.w) as i64, to as i64];
+    pub fn set(&self, m: &crate::util::Monitor, at: At, size: i32) {
+        let (l, t, r, b) = along(m, at, size);
+        let edge = match at {
+            At::Left => ABE_LEFT,
+            At::Top => ABE_TOP,
+            At::Right => ABE_RIGHT,
+            At::Bottom => ABE_BOTTOM,
+        };
+        let strip = [self.hwnd as i64, edge as i64, l as i64, t as i64, r as i64, b as i64];
         ask(move || send_out(strip));
     }
 }
@@ -242,6 +266,12 @@ pub fn place(args: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_strip_lies_along_its_edge() {
+        let m = crate::util::Monitor { x: 1920, y: -40, w: 1000, h: 600, id: 1, name: String::new(), scale: 1.0, primary: true };
+        let all = [At::Left, At::Top, At::Right, At::Bottom].map(|at| along(&m, at, 8));
+        assert_eq!(all, [(1920, -40, 1928, 560), (1920, -40, 2920, -32), (2912, -40, 2920, 560), (1920, 552, 2920, 560)]);
+    }
     #[test]
     fn nobody_waits_for_an_explorer_that_does_not_answer() {
         let (tx, rx) = channel::<()>();

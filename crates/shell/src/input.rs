@@ -14,6 +14,7 @@ use smooth_core::config::Island;
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
 use smooth_core::layout::{drop_index, move_item};
+use smooth_core::switcher;
 use smooth_core::{rect, Rect};
 use smooth_platform::{audio, clipboard, keys, util, wins};
 use std::sync::atomic::Ordering::Relaxed;
@@ -48,6 +49,8 @@ pub enum Grab {
 }
 
 /// Pointer travel that turns a click into a drag.
+/// So long Windows may take to say that another window is in front.
+pub const SETTLES: Duration = Duration::from_millis(600);
 const APP_DRAG: f32 = 5.0;
 const ISLAND_DRAG: f32 = 9.0;
 const TAKE_DRAG: f32 = 6.0;
@@ -143,7 +146,7 @@ impl App {
                         self.grab = Grab::App(key, h);
                         self.drag_app(n, x);
                     }
-                    (Slot::Bar(i), None) if far > ISLAND_DRAG && !matches!(i, Island::Pill | Island::Desktop) && self.shown.panel.is_none() => {
+                    (Slot::Bar(i), None) if far > ISLAND_DRAG && !matches!(i, Island::Pill | Island::Desktop | Island::Signs | Island::Clock) && self.shown.panel.is_none() => {
                         let i = *i;
                         let place = *place;
                         self.hide_tip();
@@ -273,7 +276,8 @@ impl App {
         let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, _)| s.clone());
         win::text_cursor(spot.as_ref().is_some_and(|s| s.role == Role::Field));
         // Pointing chooses in the switcher only after the cursor has moved.
-        if let (Some(What::Switcher), Some(Act::Window(w))) = (self.panel(), spot.as_ref().map(|s| &s.act)) {
+        // A card in depth does not choose: it would come forward from under the pointer.
+        if let (Some(What::Switcher), Some((Act::Window(w), Role::Radio(_)))) = (self.panel(), spot.as_ref().map(|s| (&s.act, &s.role))) {
             if self.switch_cursor.is_none() {
                 if let Some(i) = self.st.switch.iter().position(|x| x == w).filter(|i| *i != self.st.selected) {
                     self.st.selected = i;
@@ -636,7 +640,7 @@ impl App {
         self.shown.held = Some((i, x));
         self.dirty |= topic::VIEW;
         // The first island to the right of the pointer comes after it.
-        let next = self.screens[n].bar.iter().filter(|b| b.0 != i && b.1.rect.cx() > x).min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x)).map(|b| b.0);
+        let next = self.screens[n].bar.iter().filter(|b| b.0 != i && b.0 != Island::Signs && b.1.rect.cx() > x).min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x)).map(|b| if b.0 == Island::Clock { Island::Status } else { b.0 });
         let mut order = self.st.cfg.bar.order.clone();
         order.retain(|o| *o != i);
         let at = next.and_then(|k| order.iter().position(|o| *o == k)).unwrap_or(order.len());
@@ -650,7 +654,7 @@ impl App {
         let Some(n) = self.index(h) else { return };
         let (x, y) = self.screens[n].point(x, y);
         let Some((slot, place)) = self.screens[n].hit(&self.st, x, y) else { return };
-        let bar = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(Island::Pill | Island::Status)));
+        let bar = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(Island::Pill | Island::Status | Island::Signs)));
         if bar {
             let steps = self.loud.turn(delta, Instant::now());
             if steps != 0 {
@@ -782,6 +786,7 @@ impl App {
         self.types();
         match f {
             Field::Search => {
+                self.message_dropped();
                 let q = self.st.draft(f);
                 let v = if self.panel() == Some(&What::Ask) { crate::search::asked(&self.st, q).0 } else { crate::search::results(&self.st, q) };
                 (self.st.results, self.st.selected) = (v, 0);
@@ -806,6 +811,9 @@ impl App {
         }
         // Any key will do to end an alarm.
         self.end_ring();
+        if self.holds_back(k.0) {
+            return;
+        }
         // Meant for whatever he was typing in when the panel came. What is about to open by itself still does.
         if k == VK_RETURN && self.focus.is_none() && self.shown.menu.is_none() && self.panel() == Some(&What::Ask) && self.too_soon() {
             return;
@@ -1095,26 +1103,34 @@ impl App {
             }
             // Windows needs a moment to do it.
             Key::Language => self.later(Tick::Keyboard, 150),
-            Key::Switch(back) => {
+            Key::Away => self.away_close(),
+            Key::Switch(back, first) => {
+                if first {
+                    // Whatever is left of a round whose end got lost must not count.
+                    self.cancel(Tick::Switcher);
+                    self.st.switch.clear();
+                }
                 if self.st.switch.is_empty() {
                     self.windows();
-                    self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
+                    let here = Some(self.here_window());
+                    let lie: Vec<isize> = self.st.wins.iter().map(|w| w.hwnd).collect();
+                    self.switch_all = switcher::order(&lie, &self.recent_windows, here);
                     self.st.switch = self.switch_all.clone();
-                    self.st.selected = 0;
+                    if crate::views::switcher::depth(&self.st).is_some() {
+                        self.st.shapes = lie.iter().filter_map(|h| Some((*h, wins::size(*h)?))).collect();
+                    }
+                    self.st.selected = switcher::first(&self.st.switch, here, back);
+                    self.dirty |= topic::VIEW;
                     self.st.drafts.remove(&Field::Filter);
                     // A quick press switches at once, without showing anything.
                     self.after(Tick::Switcher, 90);
+                } else {
+                    self.choose(if back { -1 } else { 1 });
                 }
-                self.choose(if back { -1 } else { 1 });
             }
             Key::SwitchKey(k) => self.switch_key(VIRTUAL_KEY(k)),
-            Key::SwitchDone => {
-                let to = self.st.switch.get(self.st.selected).copied();
-                self.end_switch();
-                if let Some(h) = to {
-                    wins::activate(h);
-                }
-            }
+            // The keys have set their flag back themselves; another round may have begun since.
+            Key::SwitchDone => self.go_chosen(false),
         }
     }
     fn choose(&mut self, by: isize) {
@@ -1129,9 +1145,34 @@ impl App {
             self.open(What::Switcher, Some(self.here()), None);
         }
     }
+    /// The window one is in, whatever has the keyboard just now.
+    fn here_window(&self) -> isize {
+        let front = wins::foreground();
+        let ours = self.screens.iter().any(|s| s.input == front);
+        let left = self.switched.filter(|s| s.2.elapsed() < SETTLES).map(|s| (s.0, s.1));
+        switcher::here(wins::root_owner(front), ours, self.st.active, left)
+    }
+    /// Go to the chosen window. `ended`: it ends here and not because Alt was let go, so the keys have to be told.
+    fn go_chosen(&mut self, ended: bool) {
+        let to = self.st.switch.get(self.st.selected).copied();
+        let from = to.map(|_| self.here_window());
+        self.close_switch(ended);
+        if let (Some(h), Some(from)) = (to, from) {
+            // Remembered at once: the next Alt+Tab may come before Windows has told that it happened.
+            switcher::seen(&mut self.recent_windows, from);
+            switcher::seen(&mut self.recent_windows, h);
+            self.switched = Some((from, h, Instant::now()));
+            wins::activate(h);
+        }
+    }
     pub fn end_switch(&mut self) {
+        self.close_switch(true);
+    }
+    fn close_switch(&mut self, tell_keys: bool) {
         self.cancel(Tick::Switcher);
-        keys::SWITCHING.store(false, Relaxed);
+        if tell_keys {
+            keys::SWITCHING.store(false, Relaxed);
+        }
         self.st.switch.clear();
         self.switch_all.clear();
         if self.panel() == Some(&What::Switcher) {
@@ -1155,12 +1196,12 @@ impl App {
                 }
                 return;
             }
-            VK_RETURN => return self.key(keys::Key::SwitchDone),
+            VK_RETURN => return self.go_chosen(true),
             VIRTUAL_KEY(0x31..=0x39) if !filter => {
                 let i = (k.0 - VK_1.0) as usize;
                 if i < self.st.switch.len() {
                     self.st.selected = i;
-                    self.key(keys::Key::SwitchDone);
+                    self.go_chosen(true);
                 }
                 return;
             }
@@ -1175,6 +1216,10 @@ impl App {
     }
     /// One row up or down.
     fn go_switcher(&mut self, dy: f32) {
+        // In depth there are no rows.
+        if crate::views::switcher::depth(&self.st).is_some() {
+            return self.choose(dy as isize);
+        }
         let Some((n, slot)) = self.front() else { return };
         let Some(s) = self.screens[n].surface(slot) else { return };
         let Some(here) = s.page.out.spots.get(self.st.selected).map(|s| s.r) else { return };

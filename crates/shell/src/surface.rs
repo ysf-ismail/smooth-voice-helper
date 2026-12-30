@@ -2,10 +2,10 @@
 //! moves is handed to the compositor.
 use crate::look;
 use crate::state::{Field, State, What};
-use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
+use crate::ui::{draw_sprite, g, Ctx, Drawn, Out, Spot, Sprite, Ui, Wait};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
-use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Glow, Lens, Marquee, Pulse, Reel, Reveal, Wave};
+use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Glow, Lens, Marquee, Pulse, Reel, Reveal, Wave, Waves};
 use smooth_compose::play;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::orb::Orb;
@@ -48,7 +48,31 @@ pub enum Place {
 }
 
 /// The scrolled part. It is painted in strips, and only the ones near the view exist.
+/// The Wi-Fi signs at work on one page. They run on their own, so one that is still wanted is left alone.
+#[derive(Default)]
+struct Waits(Vec<(Wait, Waves)>);
+impl Waits {
+    fn keep(&mut self, cx: &Cx, kids: &VisualCollection, list: &[Wait]) -> Result<()> {
+        let mut old = std::mem::take(&mut self.0);
+        for w in list {
+            if let Some(i) = old.iter().position(|o| o.0 == *w) {
+                self.0.push(old.remove(i));
+                continue;
+            }
+            let (r, still) = (px(w.r, cx.scale), cx.motion.reduced);
+            let v = if w.arrived { Waves::arrived(cx.gfx, r, w.col, still)? } else { Waves::new(cx.gfx, r, cx.scale, &g::WIFI[1..], w.size, w.col, still)? };
+            kids.InsertAtTop(&v.visual)?;
+            self.0.push((w.clone(), v));
+        }
+        for (_, v) in old {
+            kids.Remove(&v.visual)?;
+        }
+        Ok(())
+    }
+}
+
 struct Body {
+    waits: Waits,
     clip: ContainerVisual,
     scroller: ContainerVisual,
     strips: BTreeMap<i32, Layer>,
@@ -83,7 +107,7 @@ impl Body {
         thumb.SetOpacity(0.0)?;
         clip.Children()?.InsertAtTop(&thumb)?;
         host.Children()?.InsertAtTop(&clip)?;
-        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default(), reveal: None })
+        Ok(Body { waits: Waits::default(), clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default(), reveal: None })
     }
     fn paint(&mut self, cx: &Cx, w: &What, again: bool) -> Result<()> {
         let k = cx.scale;
@@ -142,6 +166,7 @@ impl Body {
                 }
             }
         }
+        self.waits.keep(cx, &kids, &self.out.waits)?;
         match (self.out.caret, &self.caret) {
             (Some(r), Some(c)) => c.place(px(r, k))?,
             (Some(r), None) => {
@@ -240,6 +265,7 @@ pub struct Page {
     orb: Option<(Rect, Orb, Color, bool, Reel)>,
     glow: Option<(Rect, Color, Glow)>,
     pulses: Vec<(String, Rect, Color, Pulse)>,
+    waits: Waits,
     marquee: Option<(Rect, String, Marquee)>,
     sprites: HashMap<String, Live>,
     /// On their way out: from where to take them, and when.
@@ -278,6 +304,7 @@ impl Page {
             orb: None,
             glow: None,
             pulses: vec![],
+            waits: Waits::default(),
             marquee: None,
             sprites: HashMap::new(),
             gone: vec![],
@@ -494,6 +521,7 @@ impl Page {
             }
         }
         self.pulses(cx)?;
+        self.waits.keep(cx, &kids, &self.out.waits)?;
         match self.out.marquee.clone() {
             Some((r, t, s)) => {
                 let r = px(r, k);
@@ -931,7 +959,7 @@ impl Page {
 fn way(cx: &Cx, w: &What) -> Option<bool> {
     match w {
         What::Start | What::Clips | What::Settings(_) | What::Welcome(_) => Some(false),
-        What::Home | What::Ask | What::Quick(_) | What::Widget(_) | What::Weather | What::Update => Some(cx.st.cfg.bar.edge == Edge::Bottom && !(crate::overlay::belongs_to(w) == Some(smooth_core::config::Island::Pill) && crate::layout::pill_on_top(cx.st, cx.ctx.monitor))),
+        What::Home | What::Ask | What::Quick(_) | What::Widget(_) | What::Weather | What::Update => Some(cx.st.cfg.bar.edge == Edge::Bottom && !crate::overlay::hangs(cx.st, cx.ctx.monitor, w)),
         _ => None,
     }
 }
@@ -984,7 +1012,7 @@ impl Surface {
         Ok(())
     }
     fn shape(&self, cx: &Cx, r: Rect) -> Shape {
-        Shape { rect: px(r, cx.scale), radius: views::radius(&self.what, r.h) * cx.scale }
+        Shape { rect: px(r, cx.scale), radius: look::corner(cx.st, cx.ctx.monitor, &self.what, r.h) * cx.scale }
     }
     /// Whether this is the pill at the top growing under the pointer, or shrinking again.
     pub fn swells(&self, cx: &Cx, what: &What, r: Rect) -> bool {
@@ -993,7 +1021,10 @@ impl Surface {
         pill(&self.what) && pill(what) && r.h != self.rect.h && r.h.max(self.rect.h) > large && crate::layout::pill_on_top(cx.st, cx.ctx.monitor)
     }
     /// The spring for that. Growing swings a little, going back does not.
-    pub fn swell(&self, motion: Motion, r: Rect) -> Option<Spring> {
+    pub fn swell(&self, motion: Motion, r: Rect, card: bool) -> Option<Spring> {
+        if card {
+            return if r.h > self.rect.h { motion.open_out() } else { motion.close_in() };
+        }
         if r.h > self.rect.h {
             motion.panel()
         } else {
@@ -1058,7 +1089,7 @@ impl Surface {
             }
             let was = std::mem::replace(&mut self.page, next);
             if swells {
-                was.hand_over(&self.page, px(rect(0.0, 0.0, 38.0, 38.0), cx.scale), self.swell(cx.motion, r))?;
+                was.hand_over(&self.page, px(rect(0.0, 0.0, 38.0, 38.0), cx.scale), self.swell(cx.motion, r, cx.st.cfg.bar.island))?;
             }
             was.leave(out)?;
             self.old.push((was, Instant::now() + out));

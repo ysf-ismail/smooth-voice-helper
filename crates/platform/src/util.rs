@@ -247,8 +247,16 @@ fn page(url: &str) -> Option<String> {
     (web && !url.chars().any(char::is_control)).then(|| url.replace(' ', "%20").replace('"', "%22"))
 }
 /// The program of this browser, if it is there.
-fn browser(name: &str) -> Option<String> {
+pub(crate) fn browser(name: &str) -> Option<String> {
     chosen(&browsers(), name).filter(|e| std::path::Path::new(e).is_file())
+}
+/// The program that Windows opens pages of the web with, if it is there.
+pub(crate) fn usual_browser() -> Option<String> {
+    let mut b = [0u16; 1024];
+    let mut n = b.len() as u32;
+    let r = unsafe { AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_EXECUTABLE, w!("https"), w!("open"), Some(PWSTR(b.as_mut_ptr())), &mut n) };
+    r.ok().ok()?;
+    Some(text(&b)).filter(|e| std::path::Path::new(e).is_file())
 }
 /// The browsers there are, as Windows lists them for its own settings: the name, and what starts it.
 fn browsers() -> Vec<(String, String)> {

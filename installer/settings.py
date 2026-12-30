@@ -75,6 +75,10 @@ def main():
     if first:
         # "Answer anyone" does nothing while Gemini is off. Whoever switches it off later keeps it off, also after a new check.
         lines.update({'ai.anyone': 'true', 'search.wake': 'true', 'speech.on': 'true', 'speech.natural': 'true'})
+        # The looks that came with 1.2, for somebody who begins with it. Whoever updates keeps the look there is.
+        lines.update({'look.alt_tab': '"stack"', 'bar.island': 'true', 'bar.download_ring': 'true', 'bar.mic_light': 'true', 'looks.todo': 'true', 'looks.away': '5'})
+        # These act in the name of the person, so they are off, in plain sight, until that person switches them on.
+        lines.update({'ai.pilot': 'false', 'search.whatsapp': 'false', 'home.pulse': 'false'})
         name = quoted(os.environ.get('HEYGEMINI_NAME', ''))
         if name != '""':
             # The greeting takes only the first word of the name; "call_me" it says as it stands.

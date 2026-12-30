@@ -39,7 +39,11 @@ const SLIDE: u64 = 5000;
 const ALBUM: u64 = 10 * 60_000;
 const FADE: Duration = Duration::from_millis(240);
 /// Room around a card, in units.
-const EDGE: f32 = 24.0;
+pub(crate) const EDGE: f32 = 24.0;
+/// How far down from the top a card stands that has `above` units of cards over it.
+pub(crate) fn down(above: f32) -> f32 {
+    EDGE * 3.0 + above
+}
 
 /// A look that can be asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,19 +54,19 @@ pub enum Card {
 }
 
 /// The two windows of one look, and what is in them.
-struct Sheet {
-    show: isize,
-    input: isize,
+pub(crate) struct Sheet {
+    pub(crate) show: isize,
+    pub(crate) input: isize,
     _target: DesktopWindowTarget,
-    root: ContainerVisual,
+    pub(crate) root: ContainerVisual,
     /// Pixels in one unit, and the size in units.
-    scale: f32,
-    w: f32,
-    h: f32,
+    pub(crate) scale: f32,
+    pub(crate) w: f32,
+    pub(crate) h: f32,
 }
 impl Sheet {
     /// `at`: left, top, width and height in pixels of the desktop. `corner`: how round the part is that takes the click.
-    fn new(gfx: &Rc<Gfx>, at: (i32, i32, i32, i32), scale: f32, corner: f32) -> Result<Sheet> {
+    pub(crate) fn new(gfx: &Rc<Gfx>, at: (i32, i32, i32, i32), scale: f32, corner: f32) -> Result<Sheet> {
         let (x, y, w, h) = at;
         let (show, input) = win::pair(x, y, w, h)?;
         let made = (|| {
@@ -81,8 +85,14 @@ impl Sheet {
         win::visible(input, true);
         Ok(Sheet { show, input, _target: target, root, scale, w: w as f32 / scale, h: h as f32 / scale })
     }
+    /// Another size in pixels; the window itself is sized by the caller.
+    pub(crate) fn size(&mut self, w: i32, h: i32, scale: f32) -> Result<()> {
+        self.root.SetSize(Vector2 { X: w as f32, Y: h as f32 })?;
+        (self.scale, self.w, self.h) = (scale, w as f32 / scale, h as f32 / scale);
+        Ok(())
+    }
     /// A painted piece of it, put into `into`. `r` is in units.
-    fn layer(&self, gfx: &Rc<Gfx>, into: &ContainerVisual, r: Rect, draw: impl FnOnce(&mut Painter)) -> Result<Layer> {
+    pub(crate) fn layer(&self, gfx: &Rc<Gfx>, into: &ContainerVisual, r: Rect, draw: impl FnOnce(&mut Painter)) -> Result<Layer> {
         let l = gfx.layer()?;
         l.paint(r.w, r.h, self.scale, draw)?;
         l.visual.SetOffset(at(r.x * self.scale, r.y * self.scale))?;
@@ -135,9 +145,13 @@ pub struct Looks {
     /// The name was said and the orb was not sent away: what is heard and said may fill the screen.
     talk: bool,
     card: Option<OnShow>,
+    pub(crate) pins: crate::desk::Pins,
+    pub(crate) away: Option<crate::away::Away>,
+    /// The minutes the count of the away screen was started with.
+    pub(crate) away_set: u32,
     /// Fading away, to be destroyed a moment later.
     going: Vec<Sheet>,
-    /// The day and how many of its to-dos were ticked at the last look.
+    /// The day and how many of its blocks were ticked at the last look.
     ticked: Option<(i64, usize)>,
     files: Vec<String>,
     next: usize,
@@ -146,24 +160,27 @@ pub struct Looks {
 }
 
 /// What the weather card says.
-struct Forecast {
-    title: String,
-    temp: String,
-    glyph: &'static str,
+pub(crate) struct Forecast {
+    pub(crate) title: String,
+    pub(crate) temp: String,
+    pub(crate) glyph: &'static str,
     sky: &'static str,
     say: String,
     /// The hour, its sign, the degrees as a number and as words.
-    hours: Vec<(String, &'static str, f32, String)>,
+    pub(crate) hours: Vec<(String, &'static str, f32, String)>,
     wet: bool,
     cloudy: bool,
 }
-/// Only out of what was fetched today.
-fn forecast(st: &State) -> Option<Forecast> {
+/// Out of what was fetched today, or late last evening.
+pub(crate) fn forecast(st: &State) -> Option<Forecast> {
     let w = st.weather.as_ref()?;
     let town = st.cfg.weather.town.as_ref()?;
-    w.days.first().filter(|d| d.0 == st.today())?;
+    w.days.first().filter(|d| looks::still_good(d.0, st.now))?;
+    // Hours that have gone by since the reading are left out.
+    let hour_now = (st.now.rem_euclid(86400) / 3600) as u8;
+    let next = &w.hours[w.hours.iter().position(|h| h.0 == hour_now).unwrap_or(0)..];
     let hour = |h: u8| st.clock(i64::from(h) * 60);
-    let say = match looks::advice(w.sky, &w.hours) {
+    let say = match looks::advice(w.sky, next) {
         Advice::RainNow => tr("Rain now. Take an umbrella.").to_string(),
         Advice::RainAt(h) => tr("Rain from {}. Take an umbrella.").replace("{}", &hour(h)),
         Advice::Snow => tr("Snow is on the way.").to_string(),
@@ -171,8 +188,8 @@ fn forecast(st: &State) -> Option<Forecast> {
         Advice::Cold => tr("Cool later. Take a jacket.").to_string(),
         Advice::Same => tr("No surprises in the next hours.").to_string(),
     };
-    let hours: Vec<_> = w.hours.iter().take(HOURS).map(|h| (hour(h.0), sky_glyph(h.2, w.day), h.1, degrees(st, h.1))).collect();
-    let wet = matches!(w.sky, smooth_core::feeds::Sky::Rain | smooth_core::feeds::Sky::Storm) || w.hours.iter().take(HOURS).any(|h| matches!(h.2, smooth_core::feeds::Sky::Rain | smooth_core::feeds::Sky::Storm));
+    let hours: Vec<_> = next.iter().take(HOURS).map(|h| (hour(h.0), sky_glyph(h.2, w.day), h.1, degrees(st, h.1))).collect();
+    let wet = matches!(w.sky, smooth_core::feeds::Sky::Rain | smooth_core::feeds::Sky::Storm) || next.iter().take(HOURS).any(|h| matches!(h.2, smooth_core::feeds::Sky::Rain | smooth_core::feeds::Sky::Storm));
     Some(Forecast {
         title: if w.day { tr("{}, now") } else { tr("{}, tonight") }.replace("{}", &town.name),
         temp: degrees(st, w.temp),
@@ -192,8 +209,8 @@ fn white(a: f32) -> Color {
     Color::WHITE.alpha(a)
 }
 
-const WEATHER_SIZE: (f32, f32) = (430.0, 320.0);
-fn weather_ground(p: &mut Painter) {
+pub(crate) const WEATHER_SIZE: (f32, f32) = (430.0, 320.0);
+pub(crate) fn weather_ground(p: &mut Painter) {
     let a = p.area();
     p.fill_gradient(a, 24.0, &[(0.0, rgb(0x0e2b36).alpha(0.97)), (1.0, rgb(0x07150f).alpha(0.97))], false);
     p.stroke(a, 24.0, 1.0, white(0.10));
@@ -222,6 +239,94 @@ fn weather_words(p: &mut Painter, f: &Forecast, accent: Color) {
         p.text(&h.3, rect(x, 276.0, step, 20.0), style(13.0, 600, white(0.9), Align::Center));
     }
 }
+/// The same on the small card of the desktop.
+pub(crate) fn weather_small(p: &mut Painter, f: &Forecast, accent: Color) {
+    let w = p.area().w;
+    p.text(&f.title, rect(20.0, 12.0, w - 40.0, 20.0), style(13.0, 600, white(0.65), Align::Left));
+    p.text(&f.temp, rect(18.0, 30.0, 180.0, 62.0), style(50.0, 300, white(1.0), Align::Left));
+    p.text(f.glyph, rect(w - 110.0, 30.0, 90.0, 40.0), style(30.0, 400, white(1.0), Align::Right));
+    p.text(f.sky, rect(w - 200.0, 72.0, 180.0, 18.0), style(12.0, 400, white(0.65), Align::Right));
+    p.text(&f.say, rect(20.0, 96.0, w - 40.0, 20.0), style(13.5, 600, white(0.95), Align::Left));
+    let n = f.hours.len();
+    if n < 2 {
+        return;
+    }
+    let step = (w - 32.0) / n as f32;
+    let (low, high) = f.hours.iter().fold((f32::MAX, f32::MIN), |m, h| (m.0.min(h.2), m.1.max(h.2)));
+    let span = (high - low).max(4.0);
+    let values: Vec<f32> = f.hours.iter().map(|h| 0.5 + (h.2 - (low + high) / 2.0) / span * 0.8).collect();
+    p.chart(rect(16.0 + step / 2.0, 170.0, step * (n - 1) as f32, 28.0), &values, 2.0, accent, true);
+    for (i, h) in f.hours.iter().enumerate() {
+        let x = 16.0 + i as f32 * step;
+        p.text(&h.0, rect(x, 126.0, step, 16.0), style(11.0, 400, white(0.6), Align::Center));
+        p.text(h.1, rect(x, 144.0, step, 20.0), style(14.0, 400, white(1.0), Align::Center));
+        p.text(&h.3, rect(x, 202.0, step, 18.0), style(12.0, 600, white(0.9), Align::Center));
+    }
+}
+/// The card of the weather: its ground, clouds and rain that pass, and the words on top.
+pub(crate) fn sky(s: &Sheet, gfx: &Rc<Gfx>, f: &Forecast, calm: bool, words: impl FnOnce(&mut Painter)) -> Result<()> {
+    let all = rect(0.0, 0.0, s.w, s.h);
+    let k = s.scale;
+    s.layer(gfx, &s.root, all, weather_ground)?;
+    let sky = group(gfx, &s.root)?;
+    round_clip(&sky, s.px(all), 24.0 * k)?;
+    if f.cloudy {
+        for (x, y, w, t) in [(-40.0, -30.0, 260.0, 26.0), (150.0, -50.0, 320.0, 38.0)] {
+            let r = s.px(rect(x, y, w, w * 0.55));
+            let cloud = soft(&gfx.compositor, r, white(0.13))?;
+            sky.Children()?.InsertAtTop(&cloud)?;
+            if !calm {
+                travel(&cloud, (r.x - 60.0 * k, r.y), (r.x + 120.0 * k, r.y), Duration::from_secs_f32(t))?;
+            }
+        }
+    }
+    if f.wet {
+        let h = all.h * 2.0;
+        let falling = s.layer(gfx, &sky, rect(0.0, -all.h, all.w, h), rain)?;
+        if !calm {
+            travel(&falling.visual, (0.0, -all.h * k), (-all.h * 0.3 * k, 0.0), Duration::from_millis(1600))?;
+        }
+    }
+    s.layer(gfx, &s.root, all, words)?;
+    Ok(())
+}
+/// The planet itself, turning, with its night side; `at`: its middle and radius on the card.
+pub(crate) fn globe(s: &Sheet, gfx: &Rc<Gfx>, at: (f32, f32, f32), done: usize, total: usize, calm: bool) -> Result<()> {
+    let k = s.scale;
+    let grown = looks::grown(done, total);
+    let (cx, cy, r) = at;
+    let air = s.px(rect(cx - r * 1.5, cy - r * 1.5, r * 3.0, r * 3.0));
+    s.root.Children()?.InsertAtTop(&soft(&gfx.compositor, air, rgb(0x5fb8ff).alpha(0.10 + 0.30 * grown))?)?;
+    let maps = looks::planet(grown, AROUND, MAP);
+    let wide = (AROUND + MAP) as u32;
+    let (ground, lights) = (Bitmap::new(wide, MAP as u32, maps.ground), Bitmap::new(wide, MAP as u32, maps.lights));
+    let globe = group(gfx, &s.root)?;
+    disc_clip(&globe, cx * k, cy * k, r * k)?;
+    let map = rect(cx - r, cy - r, r * 2.0 * wide as f32 / MAP as f32, r * 2.0);
+    let turn = r * 2.0 * AROUND as f32 / MAP as f32;
+    let turning = |v: &Visual| if calm { Ok(()) } else { travel(v, (map.x * k, map.y * k), ((map.x - turn) * k, map.y * k), Duration::from_secs(60)) };
+    let land = s.layer(gfx, &globe, map, |p| p.image(&ground, p.area(), 0.0, 1.0))?;
+    turning(&land.visual.cast()?)?;
+    s.layer(gfx, &globe, rect(cx - r, cy - r, r * 2.0, r * 2.0), |p| shade(p, grown))?;
+    // The lights of the towns only where it is night.
+    let night = group(gfx, &globe)?;
+    round_clip(&night, s.px(rect(cx + r * 0.2, cy - r, r, r * 2.0)), 0.0)?;
+    let towns = s.layer(gfx, &night, map, |p| p.image(&lights, p.area(), 0.0, 1.0))?;
+    turning(&towns.visual.cast()?)?;
+    Ok(())
+}
+/// A still of it, for the pictures of the tests.
+#[cfg(test)]
+pub(crate) fn globe_still(p: &mut Painter, at: (f32, f32, f32), done: usize, total: usize, land: &Bitmap, lights: &Bitmap) {
+    let (cx, cy, r) = at;
+    let grown = looks::grown(done, total);
+    let map = rect(0.0, 0.0, r * 2.0 * land.w as f32 / MAP as f32, r * 2.0);
+    p.inner(rect(cx - r, cy - r, r * 2.0, r * 2.0), |p| {
+        p.image_through(land, map, rect(0.0, 0.0, r * 2.0, r * 2.0), r, 1.0);
+        shade(p, grown);
+        p.image_through(lights, map, rect(r * 1.2, r * 0.4, r * 0.5, r * 1.2), 0.0, 1.0);
+    });
+}
 /// Short slanted streaks, drawn twice as high as the card so that they can fall past it without a gap.
 fn rain(p: &mut Painter) {
     let a = p.area();
@@ -238,20 +343,20 @@ fn rain(p: &mut Painter) {
     }
 }
 
-const PLANET_SIZE: (f32, f32) = (360.0, 420.0);
+pub(crate) const PLANET_SIZE: (f32, f32) = (360.0, 420.0);
 /// The middle of the planet on its card, and its radius.
 const GLOBE: (f32, f32, f32) = (180.0, 204.0, 120.0);
 /// The maps are this high in pixels and `AROUND` wide for one turn.
-const MAP: usize = 200;
-const AROUND: usize = MAP * 3;
+pub(crate) const MAP: usize = 200;
+pub(crate) const AROUND: usize = MAP * 3;
 
-fn space(p: &mut Painter) {
+pub(crate) fn space(p: &mut Painter) {
     let a = p.area();
     p.fill_gradient(a, 24.0, &[(0.0, rgb(0x0a1224).alpha(0.97)), (1.0, rgb(0x04070d).alpha(0.97))], false);
     p.stroke(a, 24.0, 1.0, white(0.10));
     for i in 0..60u32 {
-        let x = 12.0 + (i * 211 % 337) as f32;
-        let y = 12.0 + (i * 131 % 397) as f32;
+        let x = 12.0 + (i * 211) as f32 % (a.w - 23.0);
+        let y = 12.0 + (i * 131) as f32 % (a.h - 23.0);
         p.circle(x, y, if i % 7 == 0 { 1.2 } else { 0.7 }, white(0.12 + (i % 5) as f32 * 0.07));
     }
 }
@@ -266,18 +371,65 @@ fn shade(p: &mut Painter, grown: f32) {
     }
     p.arc(r, r, r - 0.8, 1.6, 0.55, 1.0, rgb(0x8fd8ff).alpha(0.15 + 0.6 * grown));
 }
-fn planet_words(p: &mut Painter, done: usize, total: usize) {
+/// What makes the planet grow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Of {
+    /// The study blocks of his planner.
+    Blocks,
+    /// The to-dos of the bar.
+    Own,
+    /// The planner has none for today, and neither has the bar.
+    NoBlocks,
+    /// The planner has not said anything of today yet.
+    Waits,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Grows {
+    pub done: usize,
+    pub total: usize,
+    pub of: Of,
+}
+impl crate::state::State {
+    /// The blocks of the planner where there are any, and today's to-dos of the bar everywhere else.
+    pub(crate) fn grows(&self) -> Grows {
+        let (done, total) = self.done_today();
+        let of = match (total, self.cfg.home.pulse) {
+            _ if !self.day_blocks.is_empty() => {
+                return Grows { done: self.day_blocks.iter().filter(|b| b.done).count(), total: self.day_blocks.len(), of: Of::Blocks };
+            }
+            (0, true) if self.plan_known() => Of::NoBlocks,
+            (0, true) => Of::Waits,
+            _ => Of::Own,
+        };
+        Grows { done, total, of }
+    }
+}
+fn planet_words(p: &mut Painter, g: Grows) {
+    planet_said(p, g, (20.0, 356.0));
+}
+/// `at`: how far down the number of blocks and the line below the planet stand.
+pub(crate) fn planet_said(p: &mut Painter, Grows { done, total, of }: Grows, at: (f32, f32)) {
     let w = p.area().w;
-    let head = if total == 0 { tr("No to-dos for today").to_string() } else { tr("{} of {} to-dos done today").replacen("{}", &done.to_string(), 1).replacen("{}", &total.to_string(), 1) };
-    p.text(&head, rect(20.0, 20.0, w - 40.0, 28.0), style(18.0, 600, white(0.95), Align::Center));
+    let count = |s: &str| s.replacen("{}", &done.to_string(), 1).replacen("{}", &total.to_string(), 1);
+    let head = match of {
+        Of::Blocks => count(tr("{} of {} blocks today")),
+        Of::Own if total > 0 => count(tr("{} of {} to-dos done today")),
+        Of::Own => tr("No to-dos for today").into(),
+        Of::NoBlocks => tr("No study blocks today").into(),
+        Of::Waits => tr("Waiting for today's plan").into(),
+    };
+    p.text(&head, rect(12.0, at.0, w - 24.0, 28.0), style(17.0, 600, white(0.95), Align::Center));
     let line = match looks::stage(done, total) {
-        Stage::Rock => tr("Bare rock. The first water comes with the first tick."),
+        _ if of == Of::NoBlocks => tr("A free day. Enjoy it."),
+        _ if of == Of::Waits => tr("It comes as soon as your planner answers."),
+        Stage::Rock if of == Of::Own => tr("Bare rock. The first water comes with the first tick."),
+        Stage::Rock => tr("Bare rock. The first water comes with the first block."),
         Stage::Seas => tr("The seas are filling."),
         Stage::Green => tr("Green on the land."),
         Stage::Clouds => tr("Clouds, and the first lights."),
         Stage::Alive => tr("Alive. The night side is lit."),
     };
-    p.text(line, rect(20.0, 356.0, w - 40.0, 40.0), TextStyle { wrap: true, ..style(13.5, 400, white(0.7), Align::Center) });
+    p.text(line, rect(16.0, at.1, w - 32.0, 36.0), TextStyle { wrap: true, ..style(13.5, 400, white(0.7), Align::Center) });
 }
 
 fn caption(p: &mut Painter, text: &str) {
@@ -335,7 +487,7 @@ impl App {
             low_power: crate::orb::calm(&self.st, false),
         }
     }
-    fn calm(&self) -> bool {
+    pub(crate) fn calm(&self) -> bool {
         crate::orb::calm(&self.st, self.motion.reduced)
     }
 
@@ -347,6 +499,8 @@ impl App {
     /// After every round: what should be on the screen now.
     pub fn looks_sync(&mut self) {
         self.planet_watch();
+        self.pins_sync();
+        self.away_sync();
         if self.bigger.orb.is_none() && self.bigger.card.is_none() && !self.bigger.talk {
             return;
         }
@@ -398,6 +552,9 @@ impl App {
 
     /// What happened in a window of a look is for the looks alone. `true`: it was.
     pub fn looks_event(&mut self, e: &Ev) -> bool {
+        if self.away_event(e) || self.desk_event(e) {
+            return true;
+        }
         let orb = self.bigger.orb.as_ref().map(|o| o.sheet.input);
         let card = self.bigger.card.as_ref().map(|c| c.sheet.input);
         let gone = self.bigger.going.iter().map(|s| s.input);
@@ -423,12 +580,18 @@ impl App {
             win::raise(s.show);
             win::raise(s.input);
         }
+        self.away_raise();
     }
     /// Before the screens are made anew, and before the program ends.
     pub fn looks_close(&mut self) {
+        self.away_close();
         self.orb_away(false);
         self.card_away(false);
         self.bigger.going.clear();
+    }
+    /// What was ticked is not news for the card that comes by itself.
+    pub(crate) fn looks_quiet(&mut self) {
+        self.bigger.ticked = None;
     }
 
     // The orb.
@@ -540,11 +703,10 @@ impl App {
     // The cards.
 
     fn planet_watch(&mut self) {
-        let (done, total) = self.st.done_today();
-        if total == 0 {
-            return;
-        }
-        let now = (self.st.now.div_euclid(86400), done);
+        let g = self.st.grows();
+        let day = if g.of == Of::Own { self.st.today() } else { smooth_core::pulse::today(self.st.now) };
+        // Blocks and to-dos are counted each for itself: going from one to the other is no tick.
+        let now = (day.at(0) + g.of as i64, g.done);
         let grew = looks::ticked(self.bigger.ticked, now);
         self.bigger.ticked = Some(now);
         if grew && self.st.cfg.looks.planet {
@@ -583,7 +745,11 @@ impl App {
         // The cards stand in the upper right corner, clear of the pill; the photos in the middle.
         let (x, y) = match kind {
             Card::Photos => (m.x + (m.w - pw) / 2, m.y + (m.h - ph) / 2),
-            _ => (m.x + m.w - pw - edge, m.y + edge * 3),
+            // The one that is on the desktop comes forward from there.
+            _ => {
+                let y = self.bigger.pins.top(kind).unwrap_or((down(0.0) * scale) as i32);
+                (m.x + m.w - pw - edge, m.y + y.min(m.h - ph - edge))
+            }
         };
         self.card_away(false);
         let made = (|| -> Result<OnShow> {
@@ -619,52 +785,13 @@ impl App {
         match kind {
             Card::Weather => {
                 let Some(f) = forecast(&self.st) else { return Err(windows::core::Error::empty()) };
-                s.layer(&gfx, &s.root, all, weather_ground)?;
-                let sky = group(&gfx, &s.root)?;
-                round_clip(&sky, s.px(all), 24.0 * k)?;
-                if f.cloudy {
-                    for (x, y, w, t) in [(-40.0, -30.0, 260.0, 26.0), (150.0, -50.0, 320.0, 38.0)] {
-                        let r = s.px(rect(x, y, w, w * 0.55));
-                        let cloud = soft(&gfx.compositor, r, white(0.13))?;
-                        sky.Children()?.InsertAtTop(&cloud)?;
-                        if !calm {
-                            travel(&cloud, (r.x - 60.0 * k, r.y), (r.x + 120.0 * k, r.y), Duration::from_secs_f32(t))?;
-                        }
-                    }
-                }
-                if f.wet {
-                    let h = all.h * 2.0;
-                    let falling = s.layer(&gfx, &sky, rect(0.0, -all.h, all.w, h), rain)?;
-                    if !calm {
-                        travel(&falling.visual, (0.0, -all.h * k), (-all.h * 0.3 * k, 0.0), Duration::from_millis(1600))?;
-                    }
-                }
-                s.layer(&gfx, &s.root, all, |p| weather_words(p, &f, accent))?;
+                sky(s, &gfx, &f, calm, |p| weather_words(p, &f, accent))?;
             }
             Card::Planet => {
-                let (done, total) = self.st.done_today();
-                let grown = looks::grown(done, total);
-                let (cx, cy, r) = GLOBE;
+                let g = self.st.grows();
                 s.layer(&gfx, &s.root, all, space)?;
-                let air = s.px(rect(cx - r * 1.5, cy - r * 1.5, r * 3.0, r * 3.0));
-                s.root.Children()?.InsertAtTop(&soft(&gfx.compositor, air, rgb(0x5fb8ff).alpha(0.10 + 0.30 * grown))?)?;
-                let maps = looks::planet(grown, AROUND, MAP);
-                let wide = (AROUND + MAP) as u32;
-                let (ground, lights) = (Bitmap::new(wide, MAP as u32, maps.ground), Bitmap::new(wide, MAP as u32, maps.lights));
-                let globe = group(&gfx, &s.root)?;
-                disc_clip(&globe, cx * k, cy * k, r * k)?;
-                let map = rect(cx - r, cy - r, r * 2.0 * wide as f32 / MAP as f32, r * 2.0);
-                let turn = r * 2.0 * AROUND as f32 / MAP as f32;
-                let turning = |v: &Visual| if calm { Ok(()) } else { travel(v, (map.x * k, map.y * k), ((map.x - turn) * k, map.y * k), Duration::from_secs(60)) };
-                let land = s.layer(&gfx, &globe, map, |p| p.image(&ground, p.area(), 0.0, 1.0))?;
-                turning(&land.visual.cast()?)?;
-                s.layer(&gfx, &globe, rect(cx - r, cy - r, r * 2.0, r * 2.0), |p| shade(p, grown))?;
-                // The lights of the towns only where it is night.
-                let night = group(&gfx, &globe)?;
-                round_clip(&night, s.px(rect(cx + r * 0.2, cy - r, r, r * 2.0)), 0.0)?;
-                let towns = s.layer(&gfx, &night, map, |p| p.image(&lights, p.area(), 0.0, 1.0))?;
-                turning(&towns.visual.cast()?)?;
-                s.layer(&gfx, &s.root, all, |p| planet_words(p, done, total))?;
+                globe(s, &gfx, GLOBE, g.done, g.total, calm)?;
+                s.layer(&gfx, &s.root, all, |p| planet_words(p, g))?;
             }
             Card::Photos => {
                 s.layer(&gfx, &s.root, all, |p| p.fill(p.area(), 24.0, rgb(0x05080a)))?;
@@ -796,7 +923,7 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::render::tests::drawing;
 
@@ -806,7 +933,7 @@ mod tests {
         st.now = Date { y: 2026, m: 12, d: 29 }.at(20 * 60);
         st
     }
-    fn rainy() -> State {
+    pub(crate) fn rainy() -> State {
         use smooth_core::feeds::{Sky, Town, Weather};
         let mut st = state_of();
         st.cfg.weather.town = Some(Town { name: "Lisbon".into(), region: String::new(), lat: 38.7, lon: -9.1 });
@@ -844,7 +971,12 @@ mod tests {
         assert!(f.wet && f.cloudy && f.hours.len() == HOURS);
         st.now += 86400;
         assert!(forecast(&st).is_none(), "yesterday's forecast");
-        st.now -= 86400;
+        // Just after midnight the evening's reading is still there, without the hours that went by.
+        st.now = Date { y: 2026, m: 12, d: 30 }.at(60);
+        assert_eq!(forecast(&st).unwrap().hours.first().unwrap().0, "1:00");
+        st.now = Date { y: 2026, m: 12, d: 30 }.at(6 * 60);
+        assert!(forecast(&st).is_none(), "by the morning it is too old");
+        st.now = Date { y: 2026, m: 12, d: 29 }.at(20 * 60);
         st.cfg.weather.town = None;
         assert!(forecast(&st).is_none(), "without a town nothing is shown");
     }
@@ -873,7 +1005,7 @@ mod tests {
                         shade(p, looks::grown(done, total));
                         p.image_through(&lights, map, rect(r * 1.2, r * 0.4, r * 0.5, r * 1.2), 0.0, 1.0);
                     });
-                    planet_words(p, done, total);
+                    planet_words(p, Grows { done, total, of: Of::Own });
                 });
             }
             painted(&gfx, "orb-words", (1280.0, 230.0), |p| orb_words(p, &("What do I have left today?".into(), "Two things: call the dentist and water the plants.".into())));

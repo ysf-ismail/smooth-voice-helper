@@ -71,6 +71,7 @@ pub mod g {
     pub const CODE: char = '\u{E943}';
     pub const HOME: char = '\u{E80F}';
     pub const HIDE: char = '\u{ED1A}';
+    pub const UP: char = '\u{E74A}';
     pub const WINDOW: char = '\u{E8A7}';
     pub const FOCUS: char = '\u{F272}';
     pub const TODO: char = '\u{E9D5}';
@@ -143,6 +144,8 @@ pub enum Drawn {
     Claude(bool),
     /// A ring that turns while something is being worked on, and what it turns on.
     Turn(Color, Color),
+    /// A full disc with a tick: it has arrived.
+    Arrived(Color),
 }
 impl PartialEq for Drawn {
     fn eq(&self, o: &Self) -> bool {
@@ -153,6 +156,7 @@ impl PartialEq for Drawn {
             (Drawn::Mark(a), Drawn::Mark(b)) => a == b,
             (Drawn::Claude(a), Drawn::Claude(b)) => a == b,
             (Drawn::Turn(a, x), Drawn::Turn(b, y)) => a == b && x == y,
+            (Drawn::Arrived(a), Drawn::Arrived(b)) => a == b,
             _ => false,
         }
     }
@@ -175,7 +179,11 @@ pub struct Out {
     pub glow: Option<(Rect, Color)>,
     /// A light for each program that is starting. It gets brighter and weaker.
     pub pulses: Vec<(String, Rect, Color)>,
+    /// Wi-Fi signs that fill up while a network is being joined.
+    pub waits: Vec<Wait>,
     pub thumbs: Vec<(isize, Rect)>,
+    /// Alt+Tab in depth: where its cards stand.
+    pub stage: Option<crate::views::switcher::Depth>,
     /// Text too long for its place: it scrolls by.
     pub marquee: Option<(Rect, String, TextStyle)>,
     /// Text fields: where the text starts, how wide it is, its size.
@@ -392,6 +400,16 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
 }
 
+/// A Wi-Fi sign at work: its place, how large, and its colour. `arrived`: it is done, and a light goes outwards once.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wait {
+    pub key: String,
+    pub r: Rect,
+    pub size: f32,
+    pub col: Color,
+    pub arrived: bool,
+}
+
 pub fn letter(p: &Painter, c: &Palette, name: &str, r: Rect) {
     p.fill(r, r.h * 0.26, c.track);
     let l: String = name.chars().next().unwrap_or('?').to_uppercase().collect();
@@ -415,6 +433,11 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
         Drawn::Letter(n) => letter(p, c, n, r),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
+        Drawn::Arrived(col) => {
+            p.circle(r.cx(), r.cy(), r.h / 2.0, col.alpha(0.25));
+            p.circle(r.cx(), r.cy(), r.h * 0.42, *col);
+            p.icon(g::CHECK, r, r.h * 0.5, Color::WHITE);
+        }
         Drawn::Claude(awake) => mascot(p, r, *awake),
         Drawn::Turn(col, track) => p.ring(r.cx(), r.cy(), r.h * 0.41, r.h * 0.106, 0.4, *col, *track),
         // Four drops around a point.

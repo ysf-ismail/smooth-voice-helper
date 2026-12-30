@@ -323,6 +323,10 @@ pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize)> {
         Ok((id(show), id(input)))
     }
 }
+/// A window that is never seen. It only holds a strip along an edge of the screen.
+pub fn holder() -> Result<isize> {
+    unsafe { CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Static"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(GetModuleHandleW(None)?.into()), None).map(id) }
+}
 /// Let the window take clicks in these rounded boxes (`left, top, right, bottom, radius`) only.
 pub fn region(input: isize, boxes: &[(i32, i32, i32, i32, i32)]) {
     unsafe {
@@ -343,6 +347,35 @@ pub fn visible(h: isize, on: bool) {
 pub fn raise(h: isize) {
     unsafe {
         let _ = SetWindowPos(hwnd(h), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
+}
+/// Right over the desktop window `desktop`, and under whatever lies over that one.
+pub fn over(h: isize, desktop: isize) {
+    let order = |after: HWND| unsafe {
+        let _ = SetWindowPos(hwnd(h), Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    };
+    // After the window before the desktop, unless that one stays on top: it would make this one stay on top too.
+    let before = unsafe { GetWindow(hwnd(desktop), GW_HWNDPREV) }.ok().filter(|w| !w.is_invalid() && *w != hwnd(h));
+    if let Some(w) = before.filter(|w| unsafe { GetWindowLongW(*w, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 == 0) {
+        order(w);
+    }
+    // Windows does not let a program in the background go over the window in front by asking for the top. To the ones
+    // that stay on top and back again it may.
+    if smooth_platform::wins::behind_desktop(h) {
+        order(HWND_TOPMOST);
+        order(HWND_NOTOPMOST);
+    }
+}
+/// Move it and give it a size; where it lies among the others stays.
+pub fn place(h: isize, x: i32, y: i32, w: i32, height: i32) {
+    unsafe {
+        let _ = SetWindowPos(hwnd(h), None, x, y, w, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
+}
+/// Below every window, right on the desktop.
+pub fn lower(h: isize) {
+    unsafe {
+        let _ = SetWindowPos(hwnd(h), Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     }
 }
 pub fn destroy(h: isize) {

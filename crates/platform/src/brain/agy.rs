@@ -21,7 +21,11 @@ pub const VARS: &[(&str, &str)] = &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")];
 /// Models that it did not know. It would end at once and not take another one, so it is started without a name then.
 static UNKNOWN: Mutex<Vec<String>> = Mutex::new(vec![]);
 fn asked_for(kind: Kind, s: &Setup) -> &str {
-    let (name, or) = if kind == Kind::Quick { (&s.model, "gemini-helium-low") } else { (&s.work_model, "gemini-3.8-flash-medium") };
+    let (name, or) = match kind {
+        Kind::Quick => (&s.model, "gemini-helium-low"),
+        Kind::Pilot => (&s.pilot_model, "gemini-3.8-flash-medium"),
+        _ => (&s.work_model, "gemini-3.8-flash-medium"),
+    };
     model(agy::model(name, or), or)
 }
 /// It does not know the model of these settings. Whether it is worth starting once more, now without one.
@@ -153,7 +157,8 @@ pub fn options(kind: Kind, s: &Setup) -> Result<Vec<String>, &'static str> {
     let rules = |v: &[&str]| v.iter().map(|r| r.to_string()).collect::<Vec<_>>();
     let chats = folder(&s.chats).filter(|_| kind == Kind::Worker);
     let lock_up = match kind {
-        Kind::Quick => agy::settings(&[], &rules(&[agy::NEVER, agy::NOR].concat())),
+        // The one inside a program is told what stands in a window, which can be anybody's words. It has nothing in its hands either.
+        Kind::Quick | Kind::Pilot => agy::settings(&[], &rules(&[agy::NEVER, agy::NOR].concat())),
         Kind::Worker => {
             let mut deny = rules(agy::NEVER);
             let me = std::env::var_os("USERPROFILE").map(PathBuf::from);
@@ -200,8 +205,10 @@ pub fn by_file(options: &mut [String], at: &Path) -> std::io::Result<PathBuf> {
 }
 /// What it is told. There is no option for it, so it goes in front of the first question.
 pub fn told(kind: Kind, s: &Setup) -> String {
-    if kind == Kind::Quick {
-        return agy::system();
+    match kind {
+        Kind::Quick => return agy::system(s.pilot, s.plan),
+        Kind::Pilot => return agy::hands(),
+        _ => {}
     }
     let chats = folder(&s.chats).map(|p| p.to_string_lossy().into_owned());
     let own = ["GEMINI.md", "AGENTS.md"].iter().map(|n| notes(&s.folder, n)).find(|n| !n.is_empty()).unwrap_or_default();
@@ -209,17 +216,70 @@ pub fn told(kind: Kind, s: &Setup) -> String {
 }
 /// The same in the file that agy reads by itself where it is started, in our own empty folder. Nobody knows whether it does so
 /// without a terminal.
-pub fn leave_note(at: &Path) -> std::io::Result<()> {
-    let (file, text) = (at.join("GEMINI.md"), agy::system());
+pub fn leave_note(at: &Path, text: String) -> std::io::Result<()> {
+    let file = at.join("GEMINI.md");
     if std::fs::read_to_string(&file).is_ok_and(|t| t == text) {
         return Ok(());
     }
     std::fs::write(file, text)
 }
 
+/// The file that says which program was found to keep to the rules (`check-gemini.exe`).
+fn proof(home: &Path) -> PathBuf {
+    home.join("gemini-checked.txt")
+}
+/// This very program: where it is, how large, and from when. After an update of it, it is another one.
+fn mark(exe: &Path) -> Option<String> {
+    let m = std::fs::metadata(exe).ok()?;
+    let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("PASS {} {} {}", m.len(), t.as_secs(), exe.to_string_lossy().to_lowercase()))
+}
+/// Whether the check has said PASS for this program, and it is still the same one.
+pub fn is_checked(home: &Path, exe: &Path) -> bool {
+    mark(exe).is_some_and(|m| std::fs::read_to_string(proof(home)).is_ok_and(|t| t.trim() == m))
+}
+
+/// Write down what the check has found. Anything but a PASS takes the old one away.
+pub fn note_checked(home: &Path, exe: &Path, good: bool) -> std::io::Result<()> {
+    match mark(exe).filter(|_| good) {
+        Some(m) => std::fs::create_dir_all(home).and_then(|_| std::fs::write(proof(home), m)),
+        None => std::fs::remove_file(proof(home)).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pass_holds_for_one_program_only() {
+        let d = std::env::temp_dir().join(format!("smooth agy checked {}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let exe = d.join("agy.exe");
+        std::fs::write(&exe, "one").unwrap();
+        assert!(!is_checked(&d, &exe), "nobody has checked it");
+        note_checked(&d, &exe, true).unwrap();
+        assert!(is_checked(&d, &exe) && !is_checked(&d, &d.join("other.exe")));
+        // It was updated.
+        std::fs::write(&exe, "another").unwrap();
+        assert!(!is_checked(&d, &exe));
+        note_checked(&d, &exe, true).unwrap();
+        // A FAIL takes the PASS of before away.
+        note_checked(&d, &exe, false).unwrap();
+        assert!(!is_checked(&d, &exe));
+        note_checked(&d, &exe, false).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    /// Whatever stands in a window can talk to it, so it gets nothing at all: the same lock as the quick half, letter by letter.
+    #[test]
+    fn the_one_inside_a_program_has_nothing_in_its_hands() {
+        let s = Setup::default();
+        let (quick, pilot) = (options(Kind::Quick, &s).unwrap(), options(Kind::Pilot, &s).unwrap());
+        assert_eq!(quick[..6], pilot[..6]);
+        assert!(pilot[5].contains(r#""allow":[],"ask":[]"#) && agy::NEVER.iter().chain(agy::NOR).all(|d| pilot[5].contains(&format!("\"{d}\""))));
+        assert_eq!(pilot[6..], ["--model", "gemini-3.8-flash-medium"]);
+        assert_eq!(asked_for(Kind::Pilot, &Setup { pilot_model: "sonnet".into(), ..Default::default() }), "gemini-3.8-flash-medium");
+    }
 
     #[test]
     fn names_that_are_closed() {

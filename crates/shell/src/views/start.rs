@@ -168,7 +168,7 @@ fn results(ui: &mut Ui, mut a: Rect) {
         if i == st.selected {
             ui.out.ring = Some((q, 13.0));
         }
-        let s = ui.spot(q, &format!("{}. {}", h.title, h.kind), 13.0, Act::Result(i));
+        let s = ui.spot(q, &smooth_core::i18n::sentences(&[&h.title, h.kind]), 13.0, Act::Result(i));
         s.role = Role::Radio(i == st.selected);
         s.alt = match (&h.act, &h.icon) {
             (Act::Launch(id), _) => Act::Open(What::Menu(Menu::StartApp(id.clone()))),

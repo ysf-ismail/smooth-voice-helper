@@ -2,7 +2,12 @@
 mod acts;
 mod aloud;
 mod app;
+mod away;
+mod call;
+mod depth;
+mod downloads;
 mod clips;
+mod desk;
 mod drop;
 mod guard;
 mod hear;
@@ -17,18 +22,23 @@ mod outside;
 mod orb;
 mod overlay;
 mod pick;
+mod pilot;
+mod planner;
 mod remind;
 mod render;
 mod replies;
 mod row;
 mod search;
 mod state;
+mod turns;
 mod surface;
 mod take;
+mod todo;
 mod ui;
 mod uia;
 mod update;
 mod views;
+mod whatsapp;
 mod win;
 
 use smooth_platform::{taskbar, util};
@@ -148,6 +158,7 @@ fn run(trial: bool, show: bool) {
         }
         Err(_) => {
             let _ = std::panic::catch_unwind(|| {
+                smooth_platform::pilot::stop();
                 smooth_platform::voice::stand_down();
                 smooth_platform::voice::stop();
             });

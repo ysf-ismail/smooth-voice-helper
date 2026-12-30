@@ -76,6 +76,12 @@ fn states() -> Vec<(&'static str, State, Option<Island>)> {
             st.reminders = vec![Reminder { id: 1, text: "Call the plumber".into(), at: st.now - 30, wake: false, told: false }];
             st.due = vec![1];
         }),
+        with("14 download 42", None, &|st| st.ring = Some(("app2".into(), crate::downloads::Ring::Share(0.42), String::new()))),
+        with("15 download unknown", None, &|st| st.ring = Some(("app2".into(), crate::downloads::Ring::Turning, String::new()))),
+        with("16 download done", None, &|st| st.ring = Some(("app2".into(), crate::downloads::Ring::Done, String::new()))),
+        with("17 talking", None, &|st| st.call = Some(crate::call::Call { program: "chrome.exe".into(), since: Instant::now(), level: smooth_platform::mic::Level::Talking })),
+        with("18 quiet", None, &|st| st.call = Some(crate::call::Call { program: "chrome.exe".into(), since: Instant::now(), level: smooth_platform::mic::Level::Quiet })),
+        with("19 muted", None, &|st| st.call = Some(crate::call::Call { program: "chrome.exe".into(), since: Instant::now(), level: smooth_platform::mic::Level::Muted })),
     ]
 }
 
@@ -153,7 +159,7 @@ fn draw(gfx: &Rc<Gfx>, st: &State, lit: Option<Island>, over: Over, zoom: f32) -
     let mut all = layout::islands(st, sh, &mut ctx, None);
     all.retain(|i| i.0 != Island::Desktop);
     let (left, right) = (all[0].1.x - 24.0, all[all.len() - 1].1.right() + 24.0);
-    let (w, h) = (right - left, ABOVE + layout::STRIP);
+    let (w, h) = (right - left, ABOVE + layout::strip(st));
     // The strip as it is painted for the screen.
     let own = smooth_core::aurora::dark(1, 51, false);
     let at = |y: usize| Color { r: own[y * 4 + 2] as f32 / 255.0, g: own[y * 4 + 1] as f32 / 255.0, b: own[y * 4] as f32 / 255.0, a: 1.0 };
@@ -171,11 +177,17 @@ fn draw(gfx: &Rc<Gfx>, st: &State, lit: Option<Island>, over: Over, zoom: f32) -
                     p.fill(rect(x, y, TILE, STEP), 0.0, over.at(x + 1.0, y + 1.0));
                 }
             }
-            p.fill(rect(0.0, ABOVE, w, layout::STRIP), 0.0, ground);
+            p.fill(rect(0.0, ABOVE, w, layout::strip(st)), 0.0, ground);
             p.fill(rect(0.0, ABOVE, w, 1.0 / k), 0.0, line);
+            if let (Some((r, lines)), Some(skin)) = (layout::dock(st, ctx, &all), look::dock(st)) {
+                let to = |r: Rect| r.offset(-left, ABOVE + layout::strip(st) - ctx.h);
+                shade(p, to(r), skin.shade, scale);
+                glass(p, &Skin { shade: Color::BLACK.alpha(0.0), ..skin }, true, Some(&*soft), screen, to(r), look::DOCK_ROUND);
+                lines.iter().for_each(|x| p.fill(to(rect(*x, r.cy() - 14.0, 1.0 / k, 28.0)), 0.0, Color::WHITE.alpha(0.20)));
+            }
             for (i, r) in &all {
                 let (what, on) = (What::Island(*i), lit == Some(*i));
-                let mut r = r.offset(-left, ABOVE + layout::STRIP - ctx.h);
+                let mut r = r.offset(-left, ABOVE + layout::strip(st) - ctx.h);
                 if on {
                     r.y -= look::of(st).rise;
                 }
@@ -201,7 +213,7 @@ fn draw(gfx: &Rc<Gfx>, st: &State, lit: Option<Island>, over: Over, zoom: f32) -
                 // Everything that can be clicked, and every picture that moves on its own, has its place on the glass.
                 let inside = |q: &Rect| q.x >= -0.5 && q.y >= -0.5 && q.right() <= r.w + 0.5 && q.bottom() <= r.h + 0.5;
                 assert!(out.spots.iter().all(|s| inside(&s.r)) && out.sprites.iter().all(|s| inside(&s.r)), "{i:?} {r:?}");
-                assert!(r.y >= ABOVE && r.bottom() <= ABOVE + layout::STRIP, "{i:?} {r:?}");
+                assert!(r.y >= ABOVE && r.bottom() <= ABOVE + layout::strip(st), "{i:?} {r:?}");
             }
         })
         .unwrap();
@@ -228,7 +240,7 @@ fn every_state_of_the_bar_stays_on_its_strip() {
             let p = icons.as_ref().and_then(|d| os::image::load(&format!("{d}/{n}.png"), 128).ok())?;
             Some(Bitmap::new(p.w, p.h, p.bgra))
         };
-        let looks = [(1, Dress::Clear), (3, Dress::Heart)];
+        let looks = [(1, Dress::Clear), (3, Dress::Heart), (4, Dress::Dock)];
         for ((look, dress), (name, mut st, lit)) in looks.into_iter().flat_map(|l| states().into_iter().map(move |s| (l, s))) {
             st.cfg.bar.look = dress;
             for j in &mut st.work {
@@ -257,10 +269,24 @@ fn every_state_of_the_bar_stays_on_its_strip() {
 /// The upper part of a screen with the pill at the top and the rest of the bar at the bottom: `top-rest`, `top-song`,
 /// `top-hear`, `top-think`, `top-work`, `top-speak`, `top-done`, `top-trouble`, `top-yes` (with Ask open below), `top-thin`.
 fn top(gfx: &Rc<Gfx>, st: &mut State, mut mode: &str, wall: &Bitmap, soft: &Bitmap, scale: f32) -> Pixels {
+    // What rests in the pill has to look good in a lower one too: the strip at the top will be 40 high.
+    let low = mode.ends_with(" low");
+    mode = mode.trim_end_matches(" low");
     (st.cfg.bar.pill_top, st.accent) = (true, rgb(0x4ade80));
     st.pal = Palette::new(st.pal.dark, st.accent, st.cfg.look.tint);
     st.cfg.bar.order = vec![Island::Claude, Island::Apps, Island::Pill, Island::Status, Island::Memory];
-    let song = st.track.take();
+    let minute = smooth_core::date::minutes(st.now) as u16;
+    let block = |start: u16, end: u16, done, title: &str| smooth_core::day::Block { start, end, done, title: title.into() };
+    st.day_blocks = vec![
+        block(9 * 60, 11 * 60, true, "History 3"),
+        block(11 * 60 + 30, 13 * 60, true, "Biology L6"),
+        block(14 * 60, 15 * 60 + 30, true, "Maths"),
+        block(minute - 25, minute + 40, false, "Biology L7"),
+        block(19 * 60, 20 * 60 + 30, false, "History 4"),
+        block(21 * 60, 23 * 60, false, "Maths sheet"),
+    ];
+    st.cfg.bar.look = Dress::Dock;
+    let mut song = st.track.take();
     (st.code, st.toast, st.shot, st.timer) = (None, None, None, None);
     (st.due, st.events, st.agents) = (vec![], vec![], None);
     let job = |answer| Job { id: 1, said: "Compare the two ferries".into(), since: Instant::now(), step: "Opening Spotify".into(), answer, seen: false };
@@ -271,7 +297,7 @@ fn top(gfx: &Rc<Gfx>, st: &mut State, mut mode: &str, wall: &Bitmap, soft: &Bitm
     }
     match mode {
         "long" => st.speaking = Some("Your next appointment is the dentist at seven in the evening, and after that there is one more letter to finish before you go to bed tonight".into()),
-        "song" => st.track = song.map(|mut t| {
+        "song" => st.track = song.clone().map(|mut t| {
             t.playing = true;
             t
         }),
@@ -288,6 +314,7 @@ fn top(gfx: &Rc<Gfx>, st: &mut State, mut mode: &str, wall: &Bitmap, soft: &Bitm
         }
         _ => {}
     }
+    island(st, mode, song.take(), scale);
     let (w, h) = ((1920.0 / scale).round(), (if mode == "yes" { 700.0 } else { 360.0 } / scale).round());
     let mut ctx = Ctx { apps: 10, monitor: 1, w, h: (1080.0 / scale).round() };
         let (pw, ph) = ((w * scale) as u32, (h * scale) as u32);
@@ -298,18 +325,27 @@ fn top(gfx: &Rc<Gfx>, st: &mut State, mut mode: &str, wall: &Bitmap, soft: &Bitm
             let mut places = layout::islands(st, &gfx.shared, &mut ctx, None);
             // The bar belongs to the bottom of the whole screen, of which only the upper part is here.
             places.retain(|i| i.0 == Island::Pill);
-            for (i, r) in places {
+            for (i, mut r) in places {
+                if low {
+                    r.h = 40.0;
+                }
                 if mode == "thin" {
                     // A window that fills the screen, with its title bar.
                     p.fill(rect(0.0, 0.0, w, h), 0.0, rgb(0xfafafa));
                     p.fill(rect(0.0, 0.0, w, 36.0), 0.0, rgb(0xe6e8eb));
-                    let line = rect(((w - crate::overlay::LINE.0) / 2.0).round(), 0.0, crate::overlay::LINE.0, crate::overlay::LINE.1);
+                    let line = rect(((w - crate::overlay::LINE.0) / 2.0).round(), crate::overlay::LINE_TOP, crate::overlay::LINE.0, crate::overlay::LINE.1);
+                    glass(p, &look::skin(st, &What::Line, false), st.pal.dark, Some(soft), screen, line, line.h / 2.0);
                     view(p, st, ctx, &What::Line, line);
                     continue;
                 }
                 let what = What::Island(i);
-                glass(p, &look::skin(st, &what, false), st.pal.dark, Some(soft), screen, r, views::radius(&what, r.h));
-                view(p, st, ctx, &what, r);
+                let round = look::corner(st, ctx.monitor, &what, r.h);
+                glass(p, &look::skin(st, &what, false), st.pal.dark, Some(soft), screen, r, round);
+                let out = view(p, st, ctx, &what, r);
+                // Everything on it has its place on the glass.
+                let inside = |q: &Rect| q.x >= -0.5 && q.y >= -0.5 && q.right() <= r.w + 0.5 && q.bottom() <= r.h + 0.5;
+                assert!(out.spots.iter().all(|s| inside(&s.r)) && out.sprites.iter().all(|s| inside(&s.r)), "{mode} {r:?}");
+                assert!(out.spots.iter().all(|s| !s.label.is_empty()), "{mode}: a place without a name");
                 if mode == "yes" {
                     let s = views::size(st, &gfx.shared, ctx, &What::Ask);
                     let a = layout::above(st, ctx, r, s, 10.0);
@@ -322,7 +358,201 @@ fn top(gfx: &Rc<Gfx>, st: &mut State, mut mode: &str, wall: &Bitmap, soft: &Bitm
     Pixels { w: pw, h: ph, bgra }
 }
 
-const TOP_MODES: [&str; 17] = ["rest", "song", "hear", "think", "work", "speak", "done", "trouble", "yes", "thin", "large rest", "large greet", "large song", "large hear", "large work", "large speak", "large long"];
+#[test]
+fn the_island_and_the_dock_on_one_screen() {
+    tests::drawing(|gfx| {
+        let Some(out) = std::env::var("SMOOTH_PICTURES").ok().filter(|v| !v.is_empty()) else { return };
+        for (name, colour) in [("dark", [10u8, 52, 36]), ("light", [228, 234, 238]), ("busy", [0, 0, 0])] {
+            let (w, h) = (480u32, 270u32);
+            let bgra: Vec<u8> = (0..w * h)
+                .flat_map(|n| {
+                    let (x, y) = (n % w, n / w);
+                    let k = ((x as f32 / 55.0).sin() * 24.0 + y as f32) / 21.0;
+                    let [r, g, b] = if name == "busy" {
+                        const ALL: [[u8; 3]; 6] = [[224, 122, 63], [42, 157, 143], [242, 193, 78], [34, 51, 59], [58, 123, 213], [200, 69, 59]];
+                        ALL[((k.floor() as i32 + x as i32 / 40).rem_euclid(6)) as usize]
+                    } else {
+                        colour.map(|c| (c as f32 * (0.85 + 0.15 * k.sin())) as u8)
+                    };
+                    [b, g, r, 255]
+                })
+                .collect();
+            let picture = Pixels { w, h, bgra };
+            let mut soft = picture.clone();
+            soft.behind_glass(true);
+            let (wall, soft) = (Bitmap::new(w, h, picture.bgra), Bitmap::new(soft.w, soft.h, soft.bgra));
+            for scale in [1.0_f32, 1.5] {
+                let mut st = demo(true, None, Some(GREEN));
+                st.wallpaper = Some(wall.clone());
+                st.cfg.bar.pill_top = true;
+                st.cfg.bar.look = Dress::Dock;
+                st.pal = Palette::new(true, GREEN, st.cfg.look.tint);
+                st.cfg.bar.order = vec![Island::Claude, Island::Apps, Island::Pill, Island::Status, Island::Memory];
+                st.day_blocks = vec![smooth_core::day::Block { start: 19 * 60, end: 20 * 60 + 30, done: false, title: "History 4".into() }];
+                (st.code, st.toast, st.shot, st.timer) = (None, None, None, None);
+                let song = st.track.take();
+                island(&mut st, "card", song, scale);
+                let mut ctx = Ctx { apps: 8, monitor: 1, w: (1920.0 / scale).round(), h: (1080.0 / scale).round() };
+                let (pw, ph) = ((ctx.w * scale) as u32, (ctx.h * scale) as u32);
+                let bgra = gfx
+                    .offscreen(pw, ph, scale, |p| {
+                        let screen = rect(0.0, 0.0, ctx.w, ctx.h);
+                        p.image_through(&wall, screen, p.area(), 0.0, 1.0);
+                        let all = layout::islands(&st, &gfx.shared, &mut ctx, None);
+                        if let (Some((r, lines)), Some(skin)) = (layout::dock(&st, ctx, &all), look::dock(&st)) {
+                            glass(p, &skin, true, Some(&*soft), screen, r, look::DOCK_ROUND);
+                            lines.iter().for_each(|x| p.fill(rect(*x, r.cy() - 14.0, 1.0, 28.0), 0.0, Color::WHITE.alpha(0.20)));
+                        }
+                        for (i, r) in &all {
+                            let what = What::Island(*i);
+                            let round = look::corner(&st, ctx.monitor, &what, r.h);
+                            glass(p, &look::skin(&st, &what, false), true, Some(&*soft), screen, *r, round);
+                            view(p, &st, ctx, &what, *r);
+                        }
+                    })
+                    .unwrap();
+                let file = format!("screen, {name}, {}.png", (scale * 100.0) as u32);
+                os::image::save_png(&Path::new(&out).join(file), &Pixels { w: pw, h: ph, bgra }).unwrap();
+            }
+        }
+    });
+}
+
+/// The whole screen with the signs at the top. `full`: a window of that colour fills the room between the strip and the dock.
+fn whole(gfx: &Rc<Gfx>, st: &State, full: Option<Color>, wall: &Bitmap, soft: &Bitmap, scale: f32, height: f32) -> Pixels {
+    let mut ctx = Ctx { apps: 0, monitor: 1, w: (1920.0 / scale).round(), h: (height / scale).round() };
+    let bgra = gfx
+        .offscreen(1920, height as u32, scale, |p| {
+            let screen = rect(0.0, 0.0, ctx.w, ctx.h);
+            p.image_through(wall, screen, p.area(), 0.0, 1.0);
+            let all = layout::islands(st, &gfx.shared, &mut ctx, None);
+            if let Some(c) = full {
+                let gap = smooth_core::float::GAP;
+                p.fill(rect(gap, layout::CROWN, ctx.w - 2.0 * gap, ctx.h - layout::CROWN - layout::strip(st)), 14.0, c);
+            }
+            if let (Some((r, lines)), Some(skin)) = (layout::dock(st, ctx, &all), look::dock(st)) {
+                glass(p, &skin, true, Some(soft), screen, r, look::DOCK_ROUND);
+                lines.iter().for_each(|x| p.fill(rect(*x, r.cy() - 14.0, 1.0, 28.0), 0.0, Color::WHITE.alpha(0.20)));
+            }
+            for (i, r) in all {
+                let what = What::Island(i);
+                glass(p, &look::skin(st, &what, false), st.pal.dark, Some(soft), screen, r, views::radius(&what, r.h));
+                let out = view(p, st, ctx, &what, r);
+                let inside = |q: &Rect| q.x >= -0.5 && q.y >= -0.5 && q.right() <= r.w + 0.5 && q.bottom() <= r.h + 0.5;
+                assert!(out.spots.iter().all(|s| inside(&s.r)) && out.sprites.iter().all(|s| inside(&s.r)), "{i:?} {r:?}");
+            }
+        })
+        .unwrap();
+    Pixels { w: 1920, h: height as u32, bgra }
+}
+
+/// Every state of the bar with the signs at the top: over the wallpaper, and with a light and a dark window that fills the screen.
+#[test]
+fn the_strip_at_the_top_can_be_looked_at() {
+    tests::drawing(|gfx| {
+        let out = std::env::var("SMOOTH_PICTURES").ok().filter(|v| !v.is_empty());
+        let (w, h) = (480u32, 270u32);
+        let bgra: Vec<u8> = (0..w * h)
+            .flat_map(|n| {
+                let k = ((((n % w) as f32 / 70.0).sin() * 30.0 + (n / w) as f32) / 18.0).sin() * 0.5 + 0.5;
+                [(22.0 + 60.0 * k) as u8, (30.0 + 90.0 * k) as u8, 4, 255]
+            })
+            .collect();
+        let picture = Pixels { w, h, bgra };
+        let mut soft = picture.clone();
+        soft.behind_glass(true);
+        let (wall, soft) = (Bitmap::new(picture.w, picture.h, picture.bgra), Bitmap::new(soft.w, soft.h, soft.bgra));
+        for (name, mut st, _) in states() {
+            (st.cfg.bar.look, st.cfg.bar.pill_top, st.cfg.bar.signs_top) = (Dress::Dock, true, true);
+            for (over, full) in [("wallpaper", None), ("white", Some(rgb(0xfafafa))), ("black", Some(rgb(0x101312)))] {
+                for scale in [0.88_f32, 1.32] {
+                    let p = whole(&gfx, &st, full, &wall, &soft, scale, 1080.0);
+                    let Some(out) = &out else { continue };
+                    os::image::save_png(&Path::new(out).join(format!("strip {name}, {over}, {}.png", (scale * 100.0) as u32)), &p).unwrap();
+                }
+            }
+        }
+    });
+}
+
+const TOP_MODES: [&str; 39] = [
+    "rest", "song", "hear", "think", "work", "speak", "done", "trouble", "yes", "thin", "large rest", "large greet", "large song", "large hear", "large work", "large speak", "large long",
+    "tiny", "tiny paused", "tiny title", "tiny greeting", "card", "card paused", "card idle", "card idle long", "card hear", "card speak", "card timer", "card no timer", "card stash", "card todo", "card notes", "card nothing", "card arabic",
+    "card download", "told download", "told download unknown", "told message", "told ended",
+];
+
+/// The states of the island: tiny with music, the card and its signs, a download.
+fn island(st: &mut State, mode: &str, song: Option<os::media::Track>, scale: f32) {
+    let Some(what) = mode.strip_prefix("tiny").or_else(|| mode.strip_prefix("card")).or_else(|| mode.strip_prefix("told")) else { return };
+    let cover: Vec<u8> = (0..96 * 96u32)
+        .flat_map(|n| {
+            let (x, y) = ((n % 96) as f32 / 96.0, (n / 96) as f32 / 96.0);
+            let sun = if (x - 0.68).hypot(y - 0.34) < 0.17 { 1.0 } else { 0.0 };
+            let hill = if y > 0.66 + 0.1 * (x * 7.0).sin() { 1.0 } else { 0.0 };
+            let c = |a: f32, b: f32| ((a + (b - a) * y) * (1.0 - hill * 0.7) + sun * 120.0).min(255.0) as u8;
+            [c(120.0, 60.0), c(90.0, 130.0), c(30.0, 220.0), 255]
+        })
+        .collect();
+    let art = Pixels { w: 96, h: 96, bgra: cover };
+    st.cover = Some((std::sync::Arc::new(art.clone()), Bitmap::new(96, 96, art.bgra), None));
+    let song = |playing| {
+        song.clone().map(|mut t| {
+            (t.playing, t.can_next, t.can_prev, t.can_seek, t.position, t.duration) = (playing, true, true, true, 62.0, 214.0);
+            t
+        })
+    };
+    let paused = what.contains("paused");
+    st.track = song(!paused);
+    st.sound.volume = 0.65;
+    let soon = Instant::now() + Duration::from_secs(600);
+    if mode.starts_with("card") {
+        st.swollen = Some(Swollen { monitor: 1, orb: smooth_core::orb::large(scale) });
+    }
+    match what.trim() {
+        "idle" | "idle long" => {
+            st.track = None;
+            if what.contains("long") {
+                st.cfg.general.name = "Wilhelmina Thistlewood".into();
+            }
+        }
+        "hear" => st.ear = Ear::On,
+        "speak" => st.speaking = Some("Your next block is History 4 at seven in the evening, and after that there is one more sheet of Maths".into()),
+        "title" => st.turn = Turn::Title,
+        "greeting" => st.turn = Turn::Greeting,
+        "timer" if mode.starts_with("told") => st.timer = Some(Timer { total: 1500, ends: Instant::now() + Duration::from_secs(754), paused: None, focus: false }),
+        "timer" => (st.card, st.timer) = (CardTab::Timer, Some(Timer { total: 1500, ends: Instant::now() + Duration::from_secs(754), paused: None, focus: true })),
+        "no timer" => st.card = CardTab::Timer,
+        "stash" => st.card = CardTab::Stash,
+        "todo" => st.card = CardTab::Todo,
+        "notes" => st.card = CardTab::Notes,
+        "nothing" => {
+            (st.card, st.day_blocks, st.events, st.own) = (CardTab::Notes, vec![], vec![], vec![]);
+            st.notes.clear();
+        }
+        "arabic" => {
+            if let Some(t) = &mut st.track {
+                (t.title, t.artist) = ("أغنية الصباح الجميل في الحديقة".into(), "فرقة البيت".into());
+            }
+            for (b, title) in st.day_blocks.iter_mut().rev().zip(["مراجعة الرياضة", "محاضرة التاريخ"]) {
+                b.title = title.into();
+            }
+        }
+        "download" | "download unknown" => {
+            st.downloads = vec![Download { name: "holiday-pictures-summer.zip".into(), share: (!what.contains("unknown")).then_some(0.42) }];
+        }
+        "message" => st.toast = Some(Toast { no: 1, note: st.notes[0].clone(), until: soon, to: To::Sender }),
+        "volume" => st.volume_until = Some(soon),
+        "due" => {
+            st.reminders = vec![smooth_core::remind::Reminder { id: 1, at: st.now, text: "Call the dentist".into(), wake: false, told: false }];
+            st.due = vec![1];
+        }
+        "ended" => {
+            let note = os::notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: "Time is up".into(), body: "25 min".into(), at: 0, face: None, link: None };
+            st.toast = Some(Toast { no: 1, note, until: soon, to: To::Sender });
+        }
+        _ => {}
+    }
+}
 
 /// The pill at the top over a dark and a light wallpaper, at 100 % and 150 %. It is drawn without SMOOTH_PICTURES too, so
 /// that nothing in it can break unseen; only then it is not saved.
@@ -346,13 +576,22 @@ fn the_pill_at_the_top_can_be_looked_at() {
             [4, (30.0 + 90.0 * k) as u8, (22.0 + 60.0 * k) as u8]
         });
         let light = paper(&|_, y| [236, 240, 244 - (y / 30) as u8]);
-        for (name, picture) in [("dark", dark), ("light", light)] {
+        // Every colour next to every other one.
+        let busy = paper(&|x, y| {
+            const ALL: [[u8; 3]; 8] = [[224, 122, 63], [244, 244, 240], [42, 157, 143], [242, 193, 78], [34, 51, 59], [58, 123, 213], [200, 69, 59], [124, 179, 66]];
+            ALL[((x / 11 + 3 * (y / 5)) % 8) as usize]
+        });
+        for (name, picture) in [("dark", dark), ("light", light), ("busy", busy)] {
             let mut soft = picture.clone();
             soft.behind_glass(true);
             let (wall, soft) = (Bitmap::new(picture.w, picture.h, picture.bgra), Bitmap::new(soft.w, soft.h, soft.bgra));
             for scale in [1.0_f32, 1.5] {
-                for mode in TOP_MODES {
+                let low = ["tiny", "tiny title", "tiny greeting", "rest", "hear", "speak", "work", "done", "card timer", "told download unknown", "told message", "told ended"];
+                let low = low.into_iter().filter(|m| !m.starts_with("card")).chain(["told volume", "told timer", "told due"]).map(|m| format!("{m} low"));
+                for mode in TOP_MODES.map(String::from).into_iter().chain(low) {
+                    let mode = mode.as_str();
                     let mut st = demo(true, None, Some(GREEN));
+                    st.wallpaper = Some(wall.clone());
                     let p = top(&gfx, &mut st, mode, &wall, &soft, scale);
                     let Some(out) = &out else { continue };
                     let file = format!("{mode}, {name}, {}.png", (scale * 100.0) as u32);

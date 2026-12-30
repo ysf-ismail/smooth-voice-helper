@@ -80,6 +80,7 @@ pub fn watch(pid: u32) {
     }
     // Whoever wants it gone has to wait for this one's decision. Kept open until this process ends.
     let _ = unsafe { CreateMutexW(None, false, &guards()) };
+    let button = smooth_platform::pilot::act::mark_of(pid);
     let code = unsafe {
         let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, false, pid) else {
             return taskbar::restore();
@@ -112,6 +113,8 @@ pub fn watch(pid: u32) {
         let _ = CloseHandle(p);
         (code, util::now() - started)
     };
+    // It drew something when it went, and the button of the mouse would stay down.
+    smooth_platform::pilot::act::release_after(button);
     // The next copy may be there already. It looks after the taskbar itself.
     if !running() {
         taskbar::restore();

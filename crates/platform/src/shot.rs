@@ -5,7 +5,8 @@ use crate::wins;
 use smooth_core::i18n::tr;
 use smooth_core::place::{clip, part, Area, Spot};
 use std::path::{Path, PathBuf};
-use windows::Win32::Foundation::RECT;
+use windows::core::BOOL;
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
@@ -90,6 +91,37 @@ fn read(s: Spot) -> Option<Pixels> {
         ReleaseDC(None, dc);
         p
     }
+}
+windows_core::link!("user32.dll" "system" fn PrintWindow(window: HWND, dc: HDC, flags: u32) -> BOOL);
+/// A picture of this window alone, not wider than this. The window draws it itself, so nothing that lies over it, behind it or beside
+/// it can be on it. Nothing is written to the disk.
+pub fn of_window(window: isize, most: u32) -> Option<Pixels> {
+    // All of it, also what is drawn by the graphics card.
+    const FULL: u32 = 2;
+    if crate::wins::hung(window) {
+        return None;
+    }
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(hwnd(window), &mut r) }.ok()?;
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    if w < 8 || h < 8 || w > 16_384 || h > 16_384 {
+        return None;
+    }
+    let mut p = unsafe {
+        let dc = GetDC(None);
+        let mem = CreateCompatibleDC(Some(dc));
+        let map = CreateCompatibleBitmap(dc, w, h);
+        let old = SelectObject(mem, map.into());
+        let done = PrintWindow(hwnd(window), mem, FULL).as_bool();
+        SelectObject(mem, old);
+        let p = done.then(|| from_hbitmap(map)).flatten();
+        let _ = DeleteObject(map.into());
+        let _ = DeleteDC(mem);
+        ReleaseDC(None, dc);
+        p?
+    };
+    opaque(&mut p).then_some(())?;
+    Some(if p.w > most { p.shrink(most, (p.h * most / p.w).max(1)) } else { p })
 }
 /// The screen has no transparency, and leaves nonsense where a picture has it. Says whether there is anything but black in
 /// it: that is what comes of a game that has the screen to itself.

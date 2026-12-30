@@ -1,6 +1,7 @@
 //! What each piece of glass shows. Views only read the state; clicking returns an `Act`.
 pub mod ask;
 pub mod bar;
+pub mod card;
 pub mod clips;
 pub mod home;
 pub mod menu;
@@ -79,6 +80,8 @@ pub fn topics(w: &What) -> u32 {
         // The chats of Claude too: it can take on another colour when one of them waits.
         // The last two for the orb: what is heard, thought about and asked.
         What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS | CLAUDE | SEARCH | VIEW,
+        What::Island(I::Signs) => CLOCK | NET | SOUND | POWER | PRIVACY | KEYBOARD,
+        What::Island(I::Clock) => CLOCK,
         What::Island(I::Status) => CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY | KEYBOARD,
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
         What::Island(I::Memory | I::Cpu | I::Disk | I::Network) => STATS,
@@ -139,15 +142,22 @@ pub fn change(old: &Key, new: &Key) -> Change {
 pub fn key(st: &State, w: &What) -> Key {
     use smooth_core::config::Island as I;
     let (shell, content) = match w {
+        // The card changes with its signs, not with what the small pill would say.
+        What::Island(I::Pill) if st.cfg.bar.island && st.swollen.is_some() && crate::layout::high(st) => {
+            (format!("card {:?} {} {:?}", card::tab(st), st.track.as_ref().map_or("", |t| t.title.as_str()), crate::orb::state(st)), String::new())
+        }
         What::Island(I::Pill) => (
             match st.pill() {
-                Pill::Media => format!("m{}", st.track.as_ref().map_or("", |t| t.title.as_str())),
+                Pill::Media => format!("m{}{:?}", st.track.as_ref().map_or("", |t| t.title.as_str()), st.turn),
                 Pill::Shot => format!("s{}", st.shot.map_or(0, |s| s.id)),
                 Pill::Toast => st.toast.as_ref().map_or(String::new(), |t| format!("t{}{}", t.no, t.note.title)),
                 // The next one in line, and not only when there are none left.
                 Pill::Due => format!("d{:?}", st.due),
+                Pill::Work if st.flight.is_some() => st.flight.as_ref().map_or(String::new(), |f| format!("p{}{}", f.id, matches!(f.phase, crate::pilot::Phase::Works))),
                 Pill::Work => st.job().map_or(String::new(), |j| format!("w{}{}", j.id, j.answer.is_some())),
                 Pill::Mic => format!("mic{}", st.cfg.search.wake),
+                // The same download, however far it is.
+                Pill::Download { .. } => "download".into(),
                 p => format!("{p:?}"),
             } + &if crate::layout::high(st) { format!(" {:?}", crate::orb::state(st)) } else { String::new() },
             String::new(),
@@ -200,6 +210,9 @@ fn swatch(t: &str) -> Option<smooth_core::color::Color> {
 pub fn radius(w: &What, h: f32) -> f32 {
     match w {
         What::Island(smooth_core::config::Island::Desktop) => bar::CORNER / 2.0,
+        // In the strip at the top both have the corners of the dock below, and so do not end in half circles.
+        What::Island(smooth_core::config::Island::Pill | smooth_core::config::Island::Signs) if h == crate::layout::CROWN_HIGH => 12.0,
+        What::Island(smooth_core::config::Island::Pill) if h == crate::layout::CROWN_TALL => 14.0,
         What::Island(_) | What::Line => (h / 2.0).min(bar::ROUND),
         What::Menu(_) => 18.0,
         What::Carried(_) => 15.0,

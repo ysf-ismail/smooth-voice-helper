@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 
-/// `what out.png [light] [pl] [gemini] [ar] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`; with an accent the
+/// `what out.png [light] [pl] [gemini] [ar] [down=400] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`; with an accent the
 /// picture is used as it is, so that several views can be put back into one scene.
 pub fn run(args: &[String]) -> Result<()> {
     unsafe {
@@ -87,7 +87,9 @@ pub fn run(args: &[String]) -> Result<()> {
         });
         // The first pass finds out which pictures are needed.
         for _ in 0..2 {
-            let (w, h, px) = paint(&gfx, &st, soft.as_deref(), &list, scale)?;
+            // How far a long page is scrolled down.
+            let down = val("down").and_then(|s| s.parse().ok()).unwrap_or(0.0);
+            let (w, h, px) = paint(&gfx, &st, soft.as_deref(), &list, scale, down)?;
             let wanted: Vec<String> = st.wanted.borrow_mut().drain().collect();
             for k in wanted {
                 let i = crate::icons::load(&k).map(|p| Bitmap::new(p.w, p.h, p.bgra));
@@ -442,6 +444,9 @@ pub fn glass(p: &mut Painter, k: &Skin, dark: bool, soft: Option<&Bitmap>, scree
 
 /// One view the way the compositor would show it.
 pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
+    scrolled(p, st, ctx, w, r, 0.0)
+}
+fn scrolled(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, down: f32) -> Out {
     let mut out = Out::default();
     p.inner(r, |p| {
         let mut ui = Ui::new(p, st, ctx);
@@ -462,8 +467,10 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
             crate::orb::paint(p, r, o, c);
         }
         if let Some((r, c)) = out.wave {
+            // With the music paused they stand as low as they are wide.
+            let paused = st.track.as_ref().is_some_and(|t| !t.playing) && !matches!(w, What::Ask);
             for i in 0..5 {
-                let h = r.h * [0.45, 0.8, 1.0, 0.6, 0.3][i];
+                let h = if paused { 3.4 } else { r.h * [0.45, 0.8, 1.0, 0.6, 0.3][i] };
                 p.fill(rect(r.x + i as f32 * 5.6, r.cy() - h / 2.0, 3.4, h), 1.7, c);
             }
         }
@@ -478,7 +485,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         }
         if let Some((r, h)) = out.body {
             p.clip(r);
-            p.inner(rect(r.x, r.y, r.w, h), |p| {
+            p.inner(rect(r.x, r.y - down.min(h - r.h).max(0.0), r.w, h), |p| {
                 let mut ui = Ui::new(p, st, ctx);
                 views::body(&mut ui, w);
                 let o = ui.out;
@@ -494,7 +501,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
     });
     out
 }
-fn paint(gfx: &Rc<Gfx>, st: &State, soft: Option<&Bitmap>, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
+fn paint(gfx: &Rc<Gfx>, st: &State, soft: Option<&Bitmap>, list: &[What], scale: f32, down: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
     let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
     let (w, h) = match list.first() {
@@ -525,7 +532,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, soft: Option<&Bitmap>, list: &[What], scale:
             Some(x) => {
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
                 glass(p, &look::skin(st, x, false), st.pal.dark, soft, screen, r, views::radius(x, r.h));
-                view(p, st, ctx, x, r);
+                scrolled(p, st, ctx, x, r, down);
             }
         }
     })?;
@@ -533,7 +540,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, soft: Option<&Bitmap>, list: &[What], scale:
 }
 
 /// A made-up day, so that every view has something to show.
-fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
+pub(crate) fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
     cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Claude, Island::Ai, Island::Disk];
@@ -637,7 +644,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         devices: vec![dev("a", "Headphones", true), dev("b", "Desk speakers", false)],
         sessions: vec![ses(r"C:\Windows\explorer.exe", 0.8, false), ses(r"C:\Windows\notepad.exe", 0.4, true), ses("", 0.5, false)],
     };
-    let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
+    let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: s.into(), auto: known };
     let bt = |n: &str, connected, battery| os::net::Bluetooth { name: n.into(), connected, battery };
     st.keyboard = 0x0409;
     let t = os::util::now();
@@ -659,8 +666,12 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         networks: vec![wifi("Lighthouse", 90, true, true, true), wifi("Harbour Guest", 70, false, false, false), wifi("Library", 40, true, false, false)],
         blocked: false,
         failed: Some("Harbour Guest".into()),
+        joining: None,
+        joined: None,
+        vpn: false,
         devices: vec![bt("Headphones", true, Some(80)), bt("Keyboard", false, None)],
     };
+    st.wifi_open = Some("Lighthouse".into());
     st.wifi_ask = Some("Library".into());
     st.battery = Some(os::power::Battery { percent: 78, charging: false, plugged: false, saver: false, minutes: Some(312) });
     st.screens = vec![os::power::Screen { monitor: 1, level: 0.7 }];
@@ -771,6 +782,8 @@ pub(crate) mod tests {
             let mut st = demo(true, None, None);
             let ctx = Ctx { apps: 0, monitor: 1, w: 1920.0, h: 1080.0 };
             (st.cfg.bar.pill_top, st.code, st.toast, st.shot, st.timer) = (true, None, None, None, None);
+            // The large pill of those who switched the card off.
+            st.cfg.bar.island = false;
             (st.due, st.events, st.work, st.agents) = (vec![], vec![], vec![], None);
             let what = What::Island(Island::Pill);
             let drawn = |st: &State| {

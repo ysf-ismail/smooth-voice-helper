@@ -22,8 +22,9 @@ pub enum Key {
     Search,
     /// Win+V: what was copied.
     Clips,
-    /// Alt+Tab pressed; true goes backwards.
-    Switch(bool),
+    /// Tab pressed with Alt, or held long enough for another step. The first is true backwards; the second says that this
+    /// is the first one since Alt went down: whatever was left of an older round is over.
+    Switch(bool, bool),
     /// Alt released: go to the chosen window.
     SwitchDone,
     /// A key pressed while the switcher is open.
@@ -33,6 +34,8 @@ pub enum Key {
     Mute,
     /// Keys were pressed that may have changed the keyboard language. Windows does that itself.
     Language,
+    /// The key that was asked for with `AWAY`. Nobody else gets it.
+    Away,
 }
 
 pub static WIN: AtomicBool = AtomicBool::new(false);
@@ -41,7 +44,13 @@ pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
 /// Set by the shell while the window switcher is open.
 pub static SWITCHING: AtomicBool = AtomicBool::new(false);
+/// Set by the shell while the away screen is there: the next key is kept, and only that one.
+pub static AWAY: AtomicBool = AtomicBool::new(false);
 static THREAD: AtomicU32 = AtomicU32::new(0);
+/// Whether the hook is in.
+pub fn running() -> bool {
+    THREAD.load(Relaxed) != 0
+}
 /// When keys for a screenshot were pressed last, in milliseconds since the start of Windows; 0 for never.
 static SNIP: AtomicU64 = AtomicU64::new(0);
 
@@ -67,10 +76,17 @@ struct Machine {
     down: [bool; 256],
     /// Keys whose press never got to Windows.
     eaten: [bool; 256],
+    /// Keys that ended the away screen and are still held: all of them is kept, repeats and release.
+    gone: [bool; 256],
+    /// Tab was pressed for the switcher while this Alt is down.
+    tabbed: bool,
+    /// When the Tab that is held makes its next step, and when it was last heard of.
+    again: Option<u64>,
+    heard: u64,
 }
 impl Default for Machine {
     fn default() -> Self {
-        Self { win: false, used: false, kept: false, alt: false, shift: false, alt_kept: false, space: false, down: [false; 256], eaten: [false; 256] }
+        Self { win: false, used: false, kept: false, alt: false, shift: false, alt_kept: false, space: false, down: [false; 256], eaten: [false; 256], gone: [false; 256], tabbed: false, again: None, heard: 0 }
     }
 }
 #[derive(Debug, PartialEq, Default)]
@@ -86,6 +102,9 @@ struct On {
     volume: bool,
     clips: bool,
     switching: bool,
+    away: bool,
+    /// Milliseconds since the start of Windows.
+    now: u64,
 }
 
 /// The modifiers as Windows sees them.
@@ -108,6 +127,9 @@ impl Machine {
         self.win &= h.win;
         self.alt &= h.alt;
         self.shift &= h.shift;
+        if !h.alt {
+            (self.tabbed, self.again) = (false, None);
+        }
         if !h.ctrl {
             self.down[VK_LCONTROL.0 as usize] = false;
             self.down[VK_RCONTROL.0 as usize] = false;
@@ -121,6 +143,15 @@ impl Machine {
     /// would stay down for every program.
     fn step(&mut self, vk: u16, down: bool, on: &On) -> Verdict {
         let i = vk as usize & 255;
+        if self.gone[i] {
+            (self.gone[i], self.down[i]) = (down, down);
+            return Verdict { swallow: true, mask: false, key: None };
+        }
+        if on.away && down && !self.down[i] {
+            // Windows never hears of this key, so nothing else is to be made of it either.
+            (self.gone[i], self.down[i]) = (true, true);
+            return Verdict { swallow: true, mask: false, key: Some(Key::Away) };
+        }
         let was = std::mem::replace(&mut self.down[i], down);
         let mut out = self.decide(vk, down, was, on);
         if !down {
@@ -156,8 +187,14 @@ impl Machine {
                 return out;
             }
             VK_LMENU | VK_RMENU | VK_MENU => {
+                if down && !was {
+                    (self.tabbed, self.again) = (false, None);
+                }
                 if !down {
-                    if on.switching {
+                    self.again = None;
+                    // Also when the shell has set the flag back in the meantime, busy with the round before: else its
+                    // list would stay, and the next Alt+Tab would go one further than it says.
+                    if std::mem::take(&mut self.tabbed) || on.switching {
                         out.key = Some(Key::SwitchDone);
                     } else if self.shift {
                         out.key = Some(Key::Language);
@@ -200,7 +237,16 @@ impl Machine {
         if v == VK_TAB && self.alt && !self.win && on.alt_tab {
             self.alt_kept = true;
             // Alt+Shift alone is also how Windows changes the keyboard language, and it never sees the Tab.
-            return Verdict { swallow: true, mask: down && self.shift, key: down.then_some(Key::Switch(self.shift)) };
+            // What the keyboard repeats by itself is no press: the steps of a held Tab have a pace of their own.
+            let press = down && (!was || on.now.saturating_sub(self.heard) > LOST);
+            let key = press.then(|| Key::Switch(self.shift, !std::mem::replace(&mut self.tabbed, true)));
+            self.heard = on.now;
+            if press {
+                self.again = Some(on.now + HOLD);
+            } else if !down {
+                self.again = None;
+            }
+            return Verdict { swallow: true, mask: down && self.shift, key };
         }
         if on.switching && self.alt {
             self.alt_kept = true;
@@ -230,6 +276,19 @@ impl Machine {
         }
         out
     }
+    /// The next step of a Tab that is held, when its time has come.
+    fn tick(&mut self, on: &On) -> Option<Key> {
+        let due = self.again?;
+        if !self.alt || !on.switching || on.now.saturating_sub(self.heard) > LOST {
+            self.again = None;
+            return None;
+        }
+        if on.now < due {
+            return None;
+        }
+        self.again = Some((due + EVERY).max(on.now + EVERY / 2));
+        Some(Key::Switch(self.shift, false))
+    }
     fn ctrl(&self) -> bool {
         self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize]
     }
@@ -237,9 +296,44 @@ impl Machine {
 
 thread_local! {
     static STATE: RefCell<(Machine, Option<Post<Key>>)> = RefCell::new((Machine::default(), None));
+    /// The timer of a held Tab; 0 while there is none.
+    static PACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-const OURS: usize = 0x534d_4f4f;
+fn on_now() -> On {
+    On { win: WIN.load(Relaxed), alt_tab: ALT_TAB.load(Relaxed), volume: VOLUME.load(Relaxed), clips: CLIPS.load(Relaxed), switching: SWITCHING.load(Relaxed), away: AWAY.load(Relaxed), now: unsafe { GetTickCount64() } }
+}
+
+/// A timer only while Tab is held, for its next step.
+unsafe fn pace(next: Option<u64>) {
+    unsafe {
+        let now = GetTickCount64();
+        match next {
+            Some(t) => {
+                pace(None);
+                PACE.set(SetTimer(None, 0, t.saturating_sub(now).max(10) as u32, None));
+            }
+            None => {
+                let id = PACE.replace(0);
+                if id != 0 {
+                    let _ = KillTimer(None, id);
+                }
+            }
+        }
+    }
+}
+
+/// Marks what this program sends itself, so that it is not taken for his.
+pub(crate) const OURS: usize = 0x534d_4f4f;
+/// The helper is working in a window: Escape ends that at once, before anything else hears of it.
+pub static PILOT: AtomicBool = AtomicBool::new(false);
+
+/// A held Tab: so long until its second step, and so long between the following ones, whatever the keyboard is set to.
+const HOLD: u64 = 450;
+const EVERY: u64 = 120;
+/// So long after the last sign of it a Tab that still counts as held was let go where nobody heard it. Longer than the
+/// longest delay Windows has before a key repeats.
+const LOST: u64 = 1100;
 
 fn mask_key() {
     const NOTHING: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
@@ -250,6 +344,32 @@ fn mask_key() {
 
 fn press(v: VIRTUAL_KEY, up: bool) -> INPUT {
     INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: v, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, dwExtraInfo: OURS, ..Default::default() } } }
+}
+/// Type this into whatever has the keyboard, letter by letter and in any language. Never a key that does something: what is
+/// not a letter or a space is refused, and then nothing is typed.
+pub fn write(text: &str) -> bool {
+    if text.chars().any(char::is_control) {
+        return false;
+    }
+    let key = |c: u16, up: KEYBD_EVENT_FLAGS| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wScan: c, dwFlags: KEYEVENTF_UNICODE | up, dwExtraInfo: OURS, ..Default::default() } } };
+    let all: Vec<INPUT> = text.encode_utf16().flat_map(|c| [key(c, Default::default()), key(c, KEYEVENTF_KEYUP)]).collect();
+    all.is_empty() || unsafe { SendInput(&all, size_of::<INPUT>() as i32) } as usize == all.len()
+}
+/// Press this key with those held down. Only `pilot::act` does this, after it has looked who has the keyboard.
+pub(crate) fn chord(with: &[VIRTUAL_KEY], v: VIRTUAL_KEY) {
+    // Without this mark they are the ones of the block with the numbers.
+    let far = [VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_DELETE].contains(&v);
+    let key = |up: bool| {
+        let mut i = press(v, up);
+        if far {
+            unsafe { i.Anonymous.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY };
+        }
+        i
+    };
+    let all: Vec<INPUT> = with.iter().map(|w| press(*w, false)).chain([key(false), key(true)]).chain(with.iter().rev().map(|w| press(*w, true))).collect();
+    unsafe {
+        SendInput(&all, size_of::<INPUT>() as i32);
+    }
 }
 /// The keyboard language of whoever has the keyboard, the way Windows numbers them; 0 when that cannot be told.
 pub fn language() -> u16 {
@@ -325,7 +445,12 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
             if k.dwExtraInfo != OURS {
                 let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-                let on = On { win: WIN.load(Relaxed), alt_tab: ALT_TAB.load(Relaxed), volume: VOLUME.load(Relaxed), clips: CLIPS.load(Relaxed), switching: SWITCHING.load(Relaxed) };
+                if down && k.vkCode == u32::from(VK_ESCAPE.0) && PILOT.load(Relaxed) {
+                    crate::pilot::stop();
+                } else if down && PILOT.load(Relaxed) {
+                    crate::pilot::watch::key();
+                }
+                let on = on_now();
                 let v = STATE.with_borrow_mut(|(m, post)| {
                     let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
                     let v = VIRTUAL_KEY(k.vkCode as u16);
@@ -340,11 +465,22 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                             p(Key::SwitchDone);
                         }
                     }
+                    let before = m.again;
                     let v = m.step(k.vkCode as u16, down, &on);
+                    if m.again != before {
+                        pace(m.again);
+                    }
                     if let (Some(key), Some(p)) = (v.key, post.as_ref()) {
                         // Before the shell gets to it, so the next key already goes to the switcher.
-                        if matches!(key, Key::Switch(_)) {
+                        if key == Key::Away {
+                            // One key and no more.
+                            AWAY.store(false, Relaxed);
+                        }
+                        if matches!(key, Key::Switch(..)) {
                             SWITCHING.store(true, Relaxed);
+                        } else if key == Key::SwitchDone {
+                            // Here and not in the shell, which may get to it only after the next Tab.
+                            SWITCHING.store(false, Relaxed);
                         }
                         p(key);
                     }
@@ -363,6 +499,10 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
 }
 
 /// Install the hook. Does nothing if it is already there.
+/// Whether any key is taken for the bar.
+pub fn any() -> bool {
+    [&WIN, &ALT_TAB, &VOLUME, &CLIPS].iter().any(|k| k.load(Relaxed))
+}
 pub fn start(post: Post<Key>) {
     if THREAD.load(Relaxed) != 0 {
         return;
@@ -378,7 +518,15 @@ pub fn start(post: Post<Key>) {
         let _ = tx.send(());
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
-            if m.message == WM_TIMER {
+            if m.message == WM_TIMER && m.wParam.0 != 0 && m.wParam.0 == PACE.get() {
+                STATE.with_borrow_mut(|(machine, post)| {
+                    let key = machine.tick(&on_now());
+                    if let (Some(key), Some(p)) = (key, post.as_ref()) {
+                        p(key);
+                    }
+                    pace(machine.again);
+                });
+            } else if m.message == WM_TIMER {
                 if let Ok(new) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0) {
                     if let Ok(old) = std::mem::replace(&mut h, Ok(new)) {
                         let _ = UnhookWindowsHookEx(old);
@@ -387,6 +535,7 @@ pub fn start(post: Post<Key>) {
             }
         }
         let _ = KillTimer(None, timer);
+        pace(None);
         if let Ok(h) = h {
             let _ = UnhookWindowsHookEx(h);
         }
@@ -414,7 +563,7 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, switching: false };
+    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, switching: false, now: 0, away: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on)).collect()
     }
@@ -422,6 +571,27 @@ mod tests {
     const ALT: u16 = VK_LMENU.0;
     const TAB: u16 = VK_TAB.0;
 
+    #[test]
+    fn the_key_that_ends_the_away_screen_reaches_nobody_and_the_next_one_does() {
+        const A: u16 = 0x41;
+        let away = On { away: true, ..ALL };
+        for held in [A, LWIN] {
+            let mut m = Machine::default();
+            let first = m.step(held, true, &away);
+            assert_eq!((first.swallow, first.key, first.mask), (true, Some(Key::Away), false));
+            // The flag is gone by now; the repeats and the release of that key are still kept.
+            for down in [true, true, false] {
+                let v = m.step(held, down, &ALL);
+                assert_eq!((v.swallow, v.key, v.mask), (true, None, false), "{held} {down}");
+            }
+            // Everything after it goes where it always did.
+            assert!(!m.step(A, true, &ALL).swallow && !m.step(A, false, &ALL).swallow);
+        }
+        // A release of a key that was held before the screen came is not taken away.
+        let mut m = Machine::default();
+        m.step(A, true, &ALL);
+        assert!(!m.step(A, false, &away).swallow);
+    }
     #[test]
     fn win_alone_opens_start_and_hides_it_from_windows() {
         let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (LWIN, true), (LWIN, false)]);
@@ -465,11 +635,82 @@ mod tests {
     fn alt_tab() {
         let mut m = Machine::default();
         let v = run(&mut m, &ALL, &[(ALT, true), (TAB, true)]);
-        assert_eq!(v[1].key, Some(Key::Switch(false)));
+        assert_eq!(v[1].key, Some(Key::Switch(false, true)));
         let on = On { switching: true, ..ALL };
         let v = run(&mut m, &on, &[(TAB, false), (0x31, true), (ALT, false)]);
         assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::SwitchKey(0x31)) });
         assert_eq!(v[2], Verdict { swallow: false, mask: true, key: Some(Key::SwitchDone) });
+    }
+    #[test]
+    fn a_tab_that_is_held_a_little_long_is_one_step() {
+        let mut m = Machine::default();
+        run(&mut m, &ALL, &[(ALT, true), (TAB, true)]);
+        // What the keyboard repeats right after the press.
+        let v = m.step(TAB, true, &On { switching: true, ..ALL });
+        assert_eq!((v.key, v.swallow), (None, true));
+    }
+    #[test]
+    fn letting_go_of_alt_is_told_even_if_the_shell_just_ended_the_round_before() {
+        let mut m = Machine::default();
+        run(&mut m, &ALL, &[(ALT, true), (TAB, true)]);
+        // The shell, still busy with the last Alt+Tab, has set the flag back.
+        let v = run(&mut m, &ALL, &[(TAB, false), (ALT, false)]);
+        assert_eq!(v[1].key, Some(Key::SwitchDone));
+    }
+    #[test]
+    fn a_held_tab_steps_at_its_own_pace() {
+        for every in [15, 33, 400] {
+            let mut m = Machine::default();
+            run(&mut m, &ALL, &[(ALT, true), (TAB, true)]);
+            let (mut steps, mut key) = (vec![], 250);
+            for now in 1..=1200 {
+                let on = On { switching: true, now, ..ALL };
+                // What the keyboard sends by itself, at its delay and rate, is never a step.
+                if now == key {
+                    assert_eq!(m.step(TAB, true, &on).key, None, "{every}");
+                    key += every;
+                }
+                if m.tick(&on).is_some() {
+                    steps.push(now);
+                }
+            }
+            assert_eq!(steps, [450, 570, 690, 810, 930, 1050, 1170], "repeating every {every} ms");
+            assert_eq!(m.step(TAB, false, &On { switching: true, now: 1201, ..ALL }).key, None);
+            assert_eq!(m.tick(&On { switching: true, now: 2000, ..ALL }), None);
+        }
+    }
+    #[test]
+    fn every_press_is_one_step_and_the_first_of_a_round_says_so() {
+        let mut m = Machine::default();
+        let on = |now| On { switching: true, now, ..ALL };
+        assert_eq!(m.step(ALT, true, &ALL).key, None);
+        assert_eq!(m.step(TAB, true, &ALL).key, Some(Key::Switch(false, true)));
+        for now in [40, 80] {
+            assert_eq!(m.step(TAB, false, &on(now)).key, None);
+            assert_eq!(m.step(TAB, true, &on(now + 20)).key, Some(Key::Switch(false, false)));
+        }
+        assert_eq!(m.step(TAB, false, &on(120)).key, None);
+        assert_eq!(m.step(ALT, false, &on(130)).key, Some(Key::SwitchDone));
+        // Again and again, with a fast hand.
+        for now in [140, 200, 260] {
+            m.step(ALT, true, &On { now, ..ALL });
+            assert_eq!(m.step(TAB, true, &On { now: now + 10, ..ALL }).key, Some(Key::Switch(false, true)));
+            m.step(TAB, false, &on(now + 20));
+            assert_eq!(m.step(ALT, false, &on(now + 30)).key, Some(Key::SwitchDone));
+        }
+        // A release that never came does not swallow the next press.
+        m.step(ALT, true, &ALL);
+        m.step(TAB, true, &On { now: 1000, ..ALL });
+        assert!(m.step(TAB, true, &on(5000)).key.is_some());
+    }
+    #[test]
+    fn a_held_tab_stops_when_the_round_is_over() {
+        for over in [On { switching: false, now: 450, ..ALL }, On { switching: true, now: 1500, ..ALL }] {
+            let mut m = Machine::default();
+            run(&mut m, &ALL, &[(ALT, true), (TAB, true)]);
+            assert_eq!(m.tick(&over), None);
+            assert_eq!(m.again, None);
+        }
     }
     #[test]
     fn the_keyboard_language() {
@@ -497,7 +738,7 @@ mod tests {
         const SHIFT: u16 = VK_LSHIFT.0;
         let mut m = Machine::default();
         let v = run(&mut m, &ALL, &[(ALT, true), (SHIFT, true), (TAB, true)]);
-        assert_eq!(v[2], Verdict { swallow: true, mask: true, key: Some(Key::Switch(true)) });
+        assert_eq!(v[2], Verdict { swallow: true, mask: true, key: Some(Key::Switch(true, true)) });
         let v = run(&mut m, &On { switching: true, ..ALL }, &[(TAB, false), (SHIFT, false), (ALT, false)]);
         assert_eq!((v[1].key, v[2].key), (None, Some(Key::SwitchDone)));
     }
@@ -533,7 +774,7 @@ mod tests {
     }
     #[test]
     fn everything_off_changes_nothing() {
-        let off = On { win: false, alt_tab: false, volume: false, clips: false, switching: false };
+        let off = On { win: false, alt_tab: false, volume: false, clips: false, switching: false, now: 0, away: false };
         let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
     }

@@ -1,6 +1,8 @@
 //! The one door through which the bar changes something on the laptop, so that an automatic check can keep it shut.
 use crate::app::App;
-use smooth_platform::{audio, media, net, power, util};
+use crate::jobs::Msg;
+use smooth_core::whatsapp::{Note, Why};
+use smooth_platform::{audio, media, net, power, util, whatsapp};
 use std::time::Duration;
 
 pub enum Out {
@@ -12,6 +14,8 @@ pub enum Out {
     Open(String),
     /// The sound of an alarm, on or off.
     Ring(bool),
+    /// He has said yes to this.
+    WhatsApp(Note),
 }
 impl Out {
     fn kind(&self) -> &'static str {
@@ -22,6 +26,7 @@ impl Out {
             Out::Media(_) => "player",
             Out::Open(_) => "open",
             Out::Ring(_) => "alarm",
+            Out::WhatsApp(_) => "message",
         }
     }
 }
@@ -51,6 +56,12 @@ impl App {
                 });
             }
             Out::Ring(on) => util::ring(on),
+            Out::WhatsApp(note) => {
+                let (post, busy) = (self.link.post(Msg::WhatsApp), self.link.post(Msg::WhatsApp));
+                if !whatsapp::send(note, &self.st.cfg.search.browser, move |r| post(r)) {
+                    busy(Err(whatsapp::Fault { why: Why::Stopped, left: false }));
+                }
+            }
         }
     }
 }
@@ -65,7 +76,7 @@ mod tests {
     #[test]
     fn with_hands_off_nothing_leaves() {
         let looks = ["audio::Cmd::Watch(", "net::Cmd::Scan", "net::Cmd::Refresh", "power::Cmd::Refresh", "notify::Cmd::"];
-        for (name, code) in [("acts.rs", include_str!("acts.rs")), ("claude.rs", include_str!("acts/claude.rs")), ("input.rs", include_str!("input.rs")), ("app.rs", include_str!("app.rs")), ("remind.rs", include_str!("remind.rs"))] {
+        for (name, code) in [("acts.rs", include_str!("acts.rs")), ("claude.rs", include_str!("acts/claude.rs")), ("input.rs", include_str!("input.rs")), ("app.rs", include_str!("app.rs")), ("remind.rs", include_str!("remind.rs")), ("whatsapp.rs", include_str!("whatsapp.rs"))] {
             for (n, line) in code.lines().enumerate() {
                 let sends = ["audio", "net", "light", "media"].iter().any(|s| line.contains(&format!("self.to.{s}.send(")));
                 assert!(!sends || looks.iter().any(|l| line.contains(l)), "{name}:{}: {line}", n + 1);

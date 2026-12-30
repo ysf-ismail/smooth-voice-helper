@@ -1,5 +1,6 @@
 //! What comes back from Claude, read by our own rules. Nothing in here does anything. A job that is not on the list, or
 //! filled in wrongly, is left out and written down in `missed`; what is broken as a whole drops all of it.
+use crate::pulse::edit::Wish as Edit;
 use crate::ask::takes_away;
 use crate::brain::{self, clean, cut};
 use crate::date::{Date, DAY};
@@ -23,8 +24,20 @@ pub struct Answer {
     pub tell: Option<(String, String)>,
     /// One sentence to remember. `brain::keeps` has let it through already.
     pub keep: Option<String>,
+    /// Something to be done inside a program. `pilot::not_for_it` has not looked at it yet.
+    pub pilot: Option<Inside>,
+    /// Changes in his planner, at most 10, all of them or none. Whether they fit his plan is seen by `pulse::edit::edits`.
+    pub plan: Vec<Edit>,
     /// The jobs that were left out: which, and why, in our own words only. Never anything the model wrote.
     pub missed: Vec<String>,
+}
+/// Work inside a program or a page. What may be done there is decided at each step of it, by `pilot::go`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Inside {
+    /// A program or a site by its name. Empty: the window in front.
+    pub app: String,
+    /// His whole wish.
+    pub goal: String,
 }
 /// The words a job may be called by, so that `missed` can name it without repeating what the model wrote.
 const KNOWN: [&str; 25] = [
@@ -41,8 +54,8 @@ const NAME: usize = 60;
 const TEXT: usize = 300;
 const YEAR: i64 = 366 * DAY;
 
-type Fields = Map<String, Value>;
-type Read<T> = Result<T, &'static str>;
+pub(crate) type Fields = Map<String, Value>;
+pub(crate) type Read<T> = Result<T, &'static str>;
 
 /// `now`: seconds of local time. The error says why, in a few English words for the log, and never quotes the answer.
 pub fn read(text: &str, now: i64) -> Read<Answer> {
@@ -51,7 +64,7 @@ pub fn read(text: &str, now: i64) -> Read<Answer> {
     }
     let v: Value = serde_json::from_str(bare(text)).map_err(|_| "not one JSON object")?;
     let v = v.as_object().ok_or("not one JSON object")?;
-    if v.keys().any(|k| !["jobs", "say", "work", "tell", "keep"].contains(&k.as_str())) {
+    if v.keys().any(|k| !["jobs", "say", "work", "tell", "keep", "pilot", "plan"].contains(&k.as_str())) {
         return Err("an unknown field");
     }
     let mut a = Answer::default();
@@ -100,14 +113,46 @@ pub fn read(text: &str, now: i64) -> Read<Answer> {
             a.say = Some(tr("Passwords, codes and card numbers are not remembered").into());
         }
     }
+    if let Some(p) = v.get("pilot").filter(|p| !p.is_null()) {
+        match p.as_object().ok_or("it is no object").and_then(inside) {
+            Ok(p) => a.pilot = Some(p),
+            Err(why) => a.missed.push(format!("pilot: {why}")),
+        }
+    }
+    if let Some(plan) = v.get("plan").filter(|p| !p.is_null()) {
+        let read = plan.as_array().ok_or("the plan is no list").and_then(|l| {
+            if l.len() > crate::pulse::edit::MOST {
+                return Err("too many changes");
+            }
+            l.iter().map(|c| c.as_object().ok_or("a change is no object").and_then(crate::pulse::edit::wish)).collect::<Read<Vec<_>>>()
+        });
+        match read {
+            Ok(l) => a.plan = l,
+            // Half of a change is worse than nothing.
+            Err(why) => a.missed.push(format!("plan: {why}")),
+        }
+    }
     if a == Answer::default() {
         return Err("nothing in it");
     }
     Ok(a)
 }
 
+fn inside(f: &Fields) -> Read<Inside> {
+    if f.contains_key("do") {
+        return Err("an unknown field");
+    }
+    only(f, &["app", "goal"])?;
+    let app = if word(f, "app")?.trim().is_empty() { String::new() } else { name_of(f, "app")? };
+    // There may be an address in it that he has said. It opens nothing.
+    let goal = clean(word(f, "goal")?);
+    if goal.is_empty() || goal.chars().count() > WORK {
+        return Err("a text that is empty or too long");
+    }
+    Ok(Inside { app, goal })
+}
 /// Without the fence of three ticks that may stand around it.
-fn bare(text: &str) -> &str {
+pub(crate) fn bare(text: &str) -> &str {
     let t = text.trim();
     let inside = t.strip_prefix("```").and_then(|t| t.strip_suffix("```")).map(|t| t.strip_prefix("json").unwrap_or(t));
     let t = inside.unwrap_or(t).trim();
@@ -176,7 +221,7 @@ fn text_of(f: &Fields, k: &str, most: usize) -> Read<String> {
     Ok(t)
 }
 /// The name of a program, a folder, a site or a page. Finding what it belongs to is done elsewhere, by names only.
-fn name_of(f: &Fields, k: &str) -> Read<String> {
+pub(crate) fn name_of(f: &Fields, k: &str) -> Read<String> {
     let t = text_of(f, k, NAME)?;
     let low = t.to_lowercase();
     let runs = [".exe", ".bat", ".cmd", ".com", ".ps1", ".vbs", ".msi", ".lnk", ".reg", ".scr", ".hta"].iter().any(|e| low.split(' ').any(|w| w.ends_with(e)));
@@ -680,5 +725,22 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn work_inside_a_program() {
+        let p = |t: &str| read(t, 0);
+        let good = p(r#"{"pilot":{"app":"Notepad","goal":"Write: see https://example.com"}}"#).unwrap();
+        assert_eq!(good.pilot, Some(Inside { app: "Notepad".into(), goal: "Write: see https://example.com".into() }));
+        assert_eq!(p(r#"{"pilot":{"app":" ","goal":"Press the blue button"}}"#).unwrap().pilot.unwrap().app, "");
+        // An address, a path and a command are no names, and whatever is not agreed is left out as a whole.
+        for bad in [
+            r#"{"app":"https://example.com","goal":"x"}"#, r#"{"app":"evil.com","goal":"x"}"#, r#"{"app":"C:\\x.exe","goal":"x"}"#, r#"{"app":"cmd.exe","goal":"x"}"#, r#"{"app":"Uninstall Discord","goal":"x"}"#, r#"{"app":"Notepad"}"#,
+            r#"{"goal":"x"}"#, r#"{"app":"Notepad","goal":" "}"#, r#"{"app":"Notepad","goal":"x","yes":true}"#, r#"{"do":"open","app":"Notepad","goal":"x"}"#, r#"{"app":1,"goal":"x"}"#, r#""Notepad""#, "[]",
+        ] {
+            let a = p(&format!(r#"{{"pilot":{bad}}}"#)).unwrap();
+            assert!(a.pilot.is_none() && a.missed.len() == 1 && a.missed[0].starts_with("pilot: "), "{bad}: {a:?}");
+        }
+        let long = format!(r#"{{"pilot":{{"app":"","goal":"{}"}}}}"#, "x".repeat(WORK + 1));
+        assert!(p(&long).unwrap().pilot.is_none());
     }
 }

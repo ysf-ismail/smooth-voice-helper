@@ -32,9 +32,22 @@ pub enum Msg {
     Screens(Vec<os::power::Screen>),
     /// The colours at the foot of the window that stands on the bar.
     Horizon(os::horizon::Row),
+    Mic(smooth_platform::mic::Level),
+    Downloads(smooth_core::downloads::Seen),
+    Progress(isize, smooth_platform::taskband::Progress),
     InUse(os::privacy::InUse),
     Voice((u32, os::voice::Heard)),
     Brain(os::brain::News),
+    /// What the helper of his planner answered: after ticks (`true`), or a reading.
+    Planner(bool, String),
+    /// Something is new in Pulse: the number of its plan. `None`: it does not run, or does not answer.
+    PlanNews(Option<i64>),
+    /// Whether the check holds for the program that would work inside others.
+    Held(bool),
+    /// Of the work inside a program.
+    Pilot(os::pilot::News),
+    /// What became of a WhatsApp message.
+    WhatsApp(Result<(), os::whatsapp::Fault>),
     Spoken(os::speak::Spoken),
     Notes(os::notify::Event),
     Tray(os::tray::Event),
@@ -72,7 +85,8 @@ pub enum Msg {
     /// The chats of Claude, whenever one of them has changed.
     Claude(Vec<Chat>),
     /// A small picture of the desktop, its colour, and blurred ones for glass, by screen.
-    Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
+    /// The last are the corners for windows that float, by screen.
+    Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>, Vec<(isize, [Vec<u8>; 4])>),
     Wallpapers(Vec<String>),
     ChosenIcon(String, String),
     /// The folder of photos he has chosen.
@@ -526,7 +540,9 @@ fn codex() -> Option<Plan> {
 }
 
 /// `screens`: the ones that need a blurred picture, as id, x, y, width, height. `dark`: what kind of glass it is for.
-pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i32, i32)>, dark: bool) {
+/// A window that floats: where it is on its screen (`left, top, right, bottom`), and the radius of its corners.
+pub type Room = ((i32, i32, i32, i32), i32);
+pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i32, i32)>, rooms: Vec<(isize, i32, i32, i32, i32, Room)>, dark: bool) {
     let link = link.clone();
     thread("wallpaper", move || {
         let small = os::wallpaper::pixels(&os::wallpaper::current(main.0, main.1), 320, 180);
@@ -539,7 +555,15 @@ pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i
                 (id, p)
             })
             .collect();
-        link.send(Msg::Wallpaper(small, accent, blurred));
+        let corners = rooms
+            .into_iter()
+            .filter_map(|(id, x, y, w, h, ((l, t, r, b), q))| {
+                let p = os::wallpaper::pixels(&os::wallpaper::current(x + w / 2, y + h / 2), w as u32, h as u32);
+                let n = |v: i32| v.max(0) as usize;
+                Some((id, smooth_core::float::corners(&p.bgra, (n(w), n(h)), (n(l), n(t), n(r), n(b)), n(q))?))
+            })
+            .collect();
+        link.send(Msg::Wallpaper(small, accent, blurred, corners));
     });
 }
 

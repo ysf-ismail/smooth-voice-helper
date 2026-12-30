@@ -7,6 +7,7 @@ pub mod glass;
 pub mod painter;
 pub mod parts;
 pub mod play;
+pub mod stage;
 pub mod thumbs;
 
 pub use aurora::Aurora;

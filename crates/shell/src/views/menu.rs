@@ -1,4 +1,5 @@
 //! Right-click menus.
+use smooth_platform::mic::Level;
 use crate::search;
 use crate::state::*;
 use crate::ui::*;
@@ -43,6 +44,12 @@ fn removes(st: &State, id: &str) -> String {
         _ => st.app_name(id),
     };
     tr("Uninstall {}?").replace("{}", &name)
+}
+/// The cards and the icons away from the desktop, or back.
+fn clear(st: &State) -> Option<Item> {
+    let gone = st.cfg.looks.clear;
+    let (glyph, label) = if gone { (g::SCREEN, tr("Show the cards and the icons")) } else { (g::HIDE, tr("Hide the cards and the icons")) };
+    Some(Item { glyph, label: label.into(), act: Act::DeskClear(!gone), bad: false })
 }
 fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
     let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false });
@@ -123,6 +130,7 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 let says = if on { tr("Stop listening for “{}”") } else { tr("Listen for “{}”") }.replace("{}", smooth_core::who::wake());
                 v.push(i(if on { g::MIC_OFF } else { g::MIC }, &says, Act::Set(Rc::new(|c| c.search.wake ^= true))));
             }
+            v.push(clear(st));
             v.extend([
                 i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
                 i(g::APPS, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))),
@@ -143,6 +151,33 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 None,
                 i(g::RESTART, tr("Restart"), leave(Session::Restart)),
                 i(g::POWER, tr("Shut down"), leave(Session::ShutDown)),
+            ]
+        }
+        Menu::Desk => {
+            let mut v = vec![clear(st)];
+            if st.cfg.looks.down > 0 {
+                v.push(i(g::UP, tr("Move the cards back up"), Act::Set(Rc::new(|c| c.looks.down = 0))));
+            }
+            v.push(i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Look))));
+            v
+        }
+        Menu::Mic => {
+            let Some(call) = &st.call else { return vec![] };
+            let minutes = call.since.elapsed().as_secs() / 60;
+            let time = if minutes == 0 { tr("just now").to_string() } else { tr("{} min").replace("{}", &minutes.to_string()) };
+            let muted = call.level == Level::Muted;
+            let is = match call.level {
+                Level::Talking => tr("You are talking"),
+                Level::Quiet => tr("Open, and quiet"),
+                Level::Muted => tr("Muted"),
+            };
+            let says = |t: String| i(QUESTION, &t, Act::None);
+            vec![
+                says(format!("{}, {time}", crate::call::name(&call.program))),
+                says(is.into()),
+                None,
+                i(if muted { g::MIC } else { g::MIC_OFF }, if muted { tr("Unmute microphone") } else { tr("Mute microphone") }, Act::MicMute(!muted)),
+                says(tr("In Windows, for every program").into()),
             ]
         }
         Menu::Stash(id) => {

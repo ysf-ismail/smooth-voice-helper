@@ -82,6 +82,28 @@ unsafe fn copy(g: HGLOBAL) -> Option<Vec<u8>> {
     }
 }
 
+/// Another number each time that something else is on it. 0: it cannot be told.
+pub fn turn() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
+}
+/// The text on it, and whether there is anything else beside plain text. Only for what was copied by us.
+pub fn plain() -> (String, bool) {
+    let Some(_open) = Open::new(0) else { return (String::new(), true) };
+    unsafe {
+        let plain = [CF_TEXT.0, CF_OEMTEXT.0, CF_UNICODETEXT.0, CF_LOCALE.0].map(u32::from);
+        let (mut f, mut more) = (0, false);
+        loop {
+            f = EnumClipboardFormats(f);
+            if f == 0 {
+                break;
+            }
+            more |= !plain.contains(&f);
+        }
+        let text = GetClipboardData(CF_UNICODETEXT.0 as u32).ok().and_then(|h| text_in(HGLOBAL(h.0)));
+        (text.clone().unwrap_or_default(), more || text.is_none())
+    }
+}
+
 pub fn read(owner: isize) -> Option<Clip> {
     read_changed(owner, &mut 0)
 }

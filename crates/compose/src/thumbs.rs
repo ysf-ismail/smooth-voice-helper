@@ -1,6 +1,9 @@
 //! Live pictures of other windows, drawn by the window manager on top of everything else in ours.
+use crate::stage::Cards;
+use crate::Gfx;
 use smooth_shapes::{rect, Rect};
 use std::ffi::c_void;
+use std::rc::Rc;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::DirectComposition::*;
@@ -8,27 +11,32 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::System::LibraryLoader::*;
 use windows_numerics::Matrix3x2;
 
-type Shared = unsafe extern "system" fn(HWND, HWND, u32, *const DWM_THUMBNAIL_PROPERTIES, *mut c_void, *mut *mut c_void, *mut isize) -> HRESULT;
+pub(crate) type Shared = unsafe extern "system" fn(HWND, HWND, u32, *const DWM_THUMBNAIL_PROPERTIES, *mut c_void, *mut *mut c_void, *mut isize) -> HRESULT;
 
 /// Not in the documentation, but what the system's own window switcher is made of. Without it
 /// the pictures still work, only their corners are square.
-fn shared() -> Option<Shared> {
+pub(crate) fn shared() -> Option<Shared> {
     unsafe {
         let f = GetProcAddress(GetModuleHandleW(w!("dwmapi.dll")).ok()?, PCSTR(147 as _))?;
         Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, Shared>(f))
     }
 }
 
-struct Tree {
-    dev: IDCompositionDesktopDevice,
-    host: IDCompositionVisual2,
+#[derive(Clone)]
+pub(crate) struct Tree {
+    pub dev: IDCompositionDesktopDevice,
+    pub host: IDCompositionVisual2,
     _target: IDCompositionTarget,
 }
 
 pub struct Thumbs {
-    win: HWND,
-    tree: Option<Tree>,
+    pub(crate) win: HWND,
+    pub(crate) gfx: Rc<Gfx>,
+    pub(crate) tree: Option<Tree>,
+    pub(crate) painted_on: u64,
     shown: Vec<Pic>,
+    /// The cards of Alt+Tab in depth.
+    pub(crate) cards: Cards,
 }
 
 struct Pic {
@@ -43,14 +51,16 @@ struct Pic {
 }
 
 impl Thumbs {
-    pub fn new(win: isize) -> Thumbs {
-        Thumbs { win: HWND(win as _), tree: None, shown: vec![] }
+    pub fn new(gfx: &Rc<Gfx>, win: isize) -> Thumbs {
+        Thumbs { win: HWND(win as _), gfx: gfx.clone(), tree: None, painted_on: 0, shown: vec![], cards: Default::default() }
     }
-    fn tree(&mut self) -> Option<&Tree> {
+    pub(crate) fn tree(&mut self) -> Option<&Tree> {
         if self.tree.is_none() {
+            self.painted_on = self.gfx.generation();
             self.tree = unsafe {
                 (|| -> Result<Tree> {
-                    let dev: IDCompositionDesktopDevice = DCompositionCreateDevice2(None)?;
+                    // With the device that paints, so that the cards of Alt+Tab can have what is painted on them.
+                    let dev: IDCompositionDesktopDevice = DCompositionCreateDevice2(&self.gfx.d2d())?;
                     let _target = dev.CreateTargetForHwnd(self.win, true)?;
                     let host = dev.CreateVisual()?;
                     _target.SetRoot(&host)?;
@@ -87,8 +97,11 @@ impl Thumbs {
         }
     }
     pub fn clear(&mut self) {
-        if self.shown.is_empty() {
+        if self.shown.is_empty() && !self.staged() {
             return;
+        }
+        if let Some(t) = &self.tree {
+            self.cards.clear(t);
         }
         for p in std::mem::take(&mut self.shown) {
             self.drop_pic(p);

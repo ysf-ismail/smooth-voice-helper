@@ -41,6 +41,26 @@ impl App {
         }
         match a {
             Act::None | Act::Slide(_) => {}
+            Act::Card(t) => {
+                self.st.card = t;
+                self.dirty |= topic::PILL;
+            }
+            Act::DeskClear(on) => {
+                self.set(|c| c.looks.clear = on);
+                if on {
+                    self.say(tr("The desktop is empty now"), tr("Right-click the line in the bottom right corner to bring everything back"));
+                }
+            }
+            Act::MicMute(on) => {
+                self.close_menu();
+                if let Some(m) = &self.mic {
+                    m.mute(on);
+                }
+            }
+            Act::DownloadHide => {
+                self.st.put_away = self.st.downloads.iter().map(|d| d.name.clone()).collect();
+                self.dirty |= topic::PILL;
+            }
             Act::Open(What::Menu(m)) => {
                 // A menu of the bar has nothing to do with the panel that is open next to it.
                 if matches!(at.slot, Slot::Bar(i) if self.shown.panel.as_ref().is_some_and(|p| grows_from(&self.st, p.monitor, &p.what) != Some(i))) {
@@ -149,6 +169,10 @@ impl App {
                 }
             }
             Act::Window(h) => {
+                // Clicked in the switcher: letting go of Alt must not go anywhere else afterwards.
+                if !self.st.switch.is_empty() {
+                    self.end_switch();
+                }
                 self.close(false);
                 wins::activate(h);
             }
@@ -312,12 +336,24 @@ impl App {
             Act::Memory(open) => self.memory(open),
             Act::TryVoice => self.try_voice(),
             Act::AskHere(said) => self.ask_here(&said, false),
+            Act::Planner(on, changes, names) => self.planner_write(on, changes, names),
+            // By hand or by voice: what loses something is asked about first.
+            Act::Planned(e) if e.asks => self.ask_yes(vec![Act::Planned(e)]),
+            Act::Planned(e) => self.planner_edit(e),
+            Act::WhatsApp(n) => self.ask_yes(vec![Act::WhatsApp(n)]),
             Act::Work(job) => {
                 self.close(true);
                 self.work(job)
             }
             Act::WorkStop(id) => self.work_stop(id),
             Act::WorkSeen(id) => self.work_seen(id),
+            Act::Pilot(w) => self.fly(w),
+            // Only `say_yes` answers with a yes, and only to what stands there.
+            Act::PilotYes(_) => {}
+            Act::PilotNo => self.pilot_no(),
+            Act::PilotSays(t) => self.pilot_says(t),
+            Act::PilotGo => self.pilot_go(),
+            Act::PilotStop => self.pilot_stop(),
             Act::Tell(chat, words) => {
                 self.close(true);
                 self.tell(chat, words)
@@ -481,6 +517,37 @@ impl App {
                 }
             }
             Act::Disconnect => self.out(Out::Net(net::Cmd::Disconnect)),
+            Act::Network(ssid) => {
+                let open = self.st.wifi_open.as_ref() != Some(&ssid);
+                if self.st.field == Some(Field::WifiPassword) {
+                    self.set_field(None);
+                }
+                self.forget_password();
+                if open {
+                    // One that is new and locked cannot be joined without its password: ask for it at once.
+                    let ask = self.st.net.networks.iter().any(|w| w.ssid == ssid && w.secure && !w.known);
+                    self.st.wifi_open = Some(ssid.clone());
+                    if ask {
+                        self.st.drafts.insert(Field::WifiPassword, TextBox::default());
+                        self.st.wifi_ask = Some(ssid);
+                        self.set_field(Some(Field::WifiPassword));
+                    }
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Act::AutoJoin(profile, on) => {
+                // Shown at once; the next look at the networks says what Windows made of it.
+                if let Some(w) = self.st.net.networks.iter_mut().find(|w| w.known && w.profile == profile) {
+                    w.auto = on;
+                }
+                self.dirty |= topic::VIEW;
+                self.out(Out::Net(net::Cmd::Auto(profile, on)));
+            }
+            Act::Forget(profile) => {
+                self.st.wifi_open = None;
+                self.dirty |= topic::VIEW;
+                self.out(Out::Net(net::Cmd::Forget(profile)));
+            }
             Act::Output(id) => {
                 self.st.sound.device.clone_from(&id);
                 self.out(Out::Audio(audio::Cmd::Device(id)));
@@ -792,7 +859,7 @@ impl App {
         }
         clipboard::write(self.link_host(), &clipboard::Clip::Text(t.into()))
     }
-    fn todos_changed(&mut self) {
+    pub(crate) fn todos_changed(&mut self) {
         self.unsaved.todos = true;
         self.after(Tick::Save, 500);
         self.dirty |= topic::LISTS;

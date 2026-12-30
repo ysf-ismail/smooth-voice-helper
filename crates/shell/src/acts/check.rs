@@ -92,7 +92,14 @@ pub fn words(st: &State, act: &Act) -> Option<String> {
         Act::RadioOn(Radio::Bluetooth) => tr("Turn on Bluetooth").into(),
         Act::Work(job) => fill(&st.named(tr("Let Claude work on: {}")), job),
         Act::Keep(fact) => fill(tr("Remember: {}"), fact),
+        Act::Planned(e) => e.will.clone(),
         Act::Tell(chat, said) => format!("{}: {said}", fill(tr("Tell {}"), chat)),
+        Act::WhatsApp(n) => {
+            // The name and the text may have brackets of their own.
+            let (start, rest) = tr("Send to {} on WhatsApp: {}").split_once("{}")?;
+            let (middle, end) = rest.split_once("{}")?;
+            format!("{start}{}{middle}{}{end}", n.who, n.words)
+        }
         Act::Playing(true) => tr("Resume").into(),
         Act::Playing(false) => tr("Pause").into(),
         Act::Media(media::Cmd::Next) => tr("Next song").into(),
@@ -141,15 +148,16 @@ pub fn words(st: &State, act: &Act) -> Option<String> {
 pub fn needs_yes(act: &Act) -> bool {
     match act {
         Act::Do(v) => v.iter().filter(|a| matches!(a, Act::AskClose(_))).count() > 1 || v.iter().any(needs_yes),
-        Act::RadioOff(_) | Act::Session(Session::Sleep | Session::Restart | Session::ShutDown | Session::SignOut) | Act::Tell(..) | Act::Keep(_) => true,
+        Act::Planned(e) => e.asks,
+        Act::RadioOff(_) | Act::Session(Session::Sleep | Session::Restart | Session::ShutDown | Session::SignOut) | Act::Tell(..) | Act::Keep(_) | Act::WhatsApp(_) => true,
         _ => false,
     }
 }
 
 /// Whether this may be done because somebody said it behind the name, where nobody knows whose voice it was: anybody in the
 /// room, or a video. So it is a list of what may, and it is short: things to open, to play, to set and to look at, which the
-/// next word takes back. Whatever closes, locks, switches off, is sent or is remembered is not on it, nor is anything new:
-/// that waits for Enter or a click.
+/// next word takes back, and a tick in the planner. Whatever closes, locks, switches off, is sent or is remembered is not on
+/// it, nor is anything new: that waits for Enter or a click.
 pub fn for_anybody(act: &Act) -> bool {
     match act {
         Act::Do(v) => v.iter().all(for_anybody),
@@ -157,12 +165,58 @@ pub fn for_anybody(act: &Act) -> bool {
         Act::Play(..) | Act::Playing(_) | Act::Media(_) | Act::ResumeSpotify | Act::Replay => true,
         Act::Volume(_) | Act::Louder(_) | Act::Muted(_) | Act::Bright(_) | Act::Brighter(_) | Act::RadioOn(_) => true,
         Act::Timer(_) | Act::MoreTime(_) | Act::TimerPause | Act::TimerStop | Act::Remind(..) | Act::Todo(..) | Act::Copy(_) => true,
+        // Only ticks: what is added, changed, deleted or taken back is `Planned`, and that waits.
+        Act::Planner(..) => true,
         _ => false,
     }
 }
 /// Whether nothing shows who has said this: it came behind the name, and not in a voice that was learned.
 pub fn unknown(by: By, voice: Option<bool>) -> bool {
     by == By::Name && voice != Some(true)
+}
+/// The same where a click has opened the panel, or a learned voice speaks: a few more, and again a list of what may. What
+/// loses something among them is asked about (`needs_yes`). What adds to the planner, changes it, deletes or takes back is
+/// not on it, and neither is work inside a program, nor anything new: spoken, that waits for Enter or a click.
+fn after_a_click(act: &Act) -> bool {
+    match act {
+        Act::Do(v) => v.iter().all(after_a_click),
+        Act::AskClose(_) | Act::Session(_) | Act::RadioOff(_) | Act::Tell(..) | Act::Keep(_) | Act::WhatsApp(_) => true,
+        Act::Work(_) | Act::AskHere(_) | Act::Focus | Act::ColorPicker | Act::Look(_) | Act::None => true,
+        a => for_anybody(a),
+    }
+}
+/// What becomes of something that was spoken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fate {
+    /// It is done.
+    Now,
+    /// It is asked about.
+    Asks,
+    /// It is only shown, and waits for Enter or a click.
+    Waits,
+}
+/// The one rule for all that was spoken. Everything that goes without a hand passes it, in `App::chosen`.
+pub fn fate(act: &Act, by: By, voice: Option<bool>) -> Fate {
+    let may = if unknown(by, voice) { for_anybody(act) } else { after_a_click(act) };
+    match may {
+        false => Fate::Waits,
+        true if needs_yes(act) => Fate::Asks,
+        true => Fate::Now,
+    }
+}
+/// Whether a change of the planner is in it. A spoken yes is none for that.
+pub fn plans(act: &Act) -> bool {
+    match act {
+        Act::Do(v) => v.iter().any(plans),
+        Act::Planned(_) => true,
+        _ => false,
+    }
+}
+impl State {
+    /// Whether he is being asked about a change of the planner just now.
+    pub fn asks_plan(&self) -> bool {
+        self.confirm.as_ref().is_some_and(|c| c.acts.iter().any(plans))
+    }
 }
 
 /// What can be seen of a job. `None`: nothing to look at, which is not the same as done.
@@ -237,8 +291,11 @@ impl App {
     /// Shown, said as one short question, and done only after his yes. Never answered by a model. The words are those of
     /// the acts that will run; where they cannot all be shown, nobody is asked and nothing is done.
     pub fn ask_yes(&mut self, acts: Vec<Act>) {
+        // A message is only asked about where it is his own. Typed, he hears it too, and answers with his hand.
+        let Some(by_voice) = self.may_ask_to_send(&acts) else { return };
+        let by_voice = by_voice && !acts.iter().any(plans);
         // Where no voice was learned nobody could tell whose yes it is, so only a hand can give it.
-        let aloud = voice::knows_him();
+        let aloud = by_voice && voice::knows_him();
         // What Claude's answer could not do is shown below the question, and said before it.
         let left = self.st.left_out();
         self.hush();
@@ -292,9 +349,30 @@ impl App {
     /// Yes, by his voice, a click or Enter. One yes is for the one thing that is shown, and is used up.
     pub fn say_yes(&mut self) {
         self.ears.then = None;
-        let Some(c) = self.st.confirm.take() else { return };
-        if self.is_locked() || self.playing {
+        if (self.st.asks_to_send() || self.st.asks_pilot()) && (self.panel() != Some(&What::Ask) || self.yes_too_early()) {
             return;
+        }
+        let Some(mut c) = self.st.confirm.take() else { return };
+        // This was the yes: a change of the planner among others does not ask for a second one.
+        for a in &mut c.acts {
+            if let Act::Planned(e) = a {
+                e.asks = false;
+            }
+        }
+        if self.is_locked() || self.playing {
+            if self.st.flight.is_some() {
+                self.pilot_stop();
+            }
+            return;
+        }
+        if let [Act::PilotYes(id)] = c.acts[..] {
+            return self.pilot_yes(id);
+        }
+        if c.acts.iter().any(|a| matches!(a, Act::WhatsApp(_))) {
+            return self.send_message(&c.acts);
+        }
+        if let [Act::Planned(e)] = &c.acts[..] {
+            return self.planner_edit(e.clone());
         }
         let at = self.keyboard();
         let said = self.st.draft(crate::state::Field::Search).trim().to_string();
@@ -372,7 +450,7 @@ impl App {
         let tried = t.acts.iter().filter(|a| t.failed.iter().any(|f| crate::search::same(f, &a.0))).map(|a| a.1.as_str());
         let (all, done) = (t.all_lost(tried), t.done.clone());
         let now = util::local_now();
-        let answer = r.as_ref().ok().and_then(|x| reply::read(x, now).ok()).map(|a| self.st.cfg.ai.maker.takes(a));
+        let answer = r.as_ref().ok().and_then(|x| reply::read(x, now).ok()).map(|a| self.st.cfg.ai.maker.takes(a, false, false));
         let Some(mut a) = answer.filter(|_| !self.is_locked() && !self.playing) else {
             self.not_done(&t.said, &done, &all, t.say.as_deref());
             return true;
@@ -421,10 +499,10 @@ impl App {
     fn not_done(&mut self, said: &str, done: &[String], what: &str, say: Option<&str>) {
         let mut line = tr("Not done: {}").replace("{}", what);
         if !done.is_empty() {
-            line = format!("{}. {line}", tr("Done: {}").replace("{}", &done.join(", ")));
+            line = smooth_core::i18n::sentences(&[&tr("Done: {}").replace("{}", &done.join(", ")), &line]);
         }
         self.say(&line, "");
-        self.speak(Aloud::Reply(say.map_or_else(|| line.clone(), |s| format!("{line}. {s}"))));
+        self.speak(Aloud::Reply(say.map_or_else(|| line.clone(), |s| smooth_core::i18n::sentences(&[&line, s]))));
         self.miss(said, what);
     }
     /// One line in the list of what did not work. Not in the log, and to nobody.
@@ -491,8 +569,11 @@ mod tests {
         }
         // And the one place where an order goes without a hand looks before it does anything.
         let chosen = body(include_str!("../hear.rs"), "pub fn chosen(&mut self");
-        assert!(chosen.find("check::needs_yes(&act)").unwrap() < chosen.find("self.ears.chosen = Some").unwrap());
+        assert!(chosen.find("match fate(&act, self.st.by, self.st.voice) {").unwrap() < chosen.find("self.ears.chosen = Some").unwrap());
         assert!(chosen.contains("return self.ask_yes(acts);"));
+        for said in ["shut down", "turn off wifi", "close notepad and steam"] {
+            assert_eq!(fate(&crate::search::asked(&st, said).0[0].act, By::Hand, None), Fate::Asks, "{said}");
+        }
     }
     /// Behind the name anybody may be speaking. What he says is done where 1.0 did it, and nothing that came since.
     #[test]
@@ -502,24 +583,106 @@ mod tests {
         let first = |said: &str| crate::search::asked(&st, said).0.first().unwrap_or_else(|| panic!("{said}")).act.clone();
         for said in ["lock the computer", "lock", "close notepad", "open excel and close steam", "open excel and lock the computer", "shut down", "restart the laptop", "sleep", "turn off wifi", "turn off bluetooth", "close notepad and steam", "اقفل notepad", "اقفل الشاشه", "اقفل الجهاز", "اطفي الواي فاي"] {
             let act = first(said);
-            assert!(matches!(act, Act::Do(_)) && !for_anybody(&act), "{said}");
+            assert!(matches!(act, Act::Do(_)) && !for_anybody(&act) && fate(&act, By::Name, None) == Fate::Waits, "{said}");
         }
         for said in ["open excel", "open youtube", "volume 30", "pause", "mute", "set a timer for 10 minutes", "stop the timer", "play drake", "turn on bluetooth", "take a screenshot", "open excel and set the volume to 20", "remind me at 5 to call home", "add milk to my to-do list", "minimize everything"] {
-            assert!(for_anybody(&first(said)), "{said}");
+            assert!(for_anybody(&first(said)) && fate(&first(said), By::Name, None) == Fate::Now && fate(&first(said), By::Hand, None) == Fate::Now, "{said}");
         }
         for act in [Act::Keep("x".into()), Act::Tell("a".into(), "b".into()), Act::Work("x".into()), Act::AskHere("x".into()), Act::Yes, Act::Quit, Act::Memory(false), Act::Missed(false), Act::Uninstall("x".into()), Act::CloseWindow(1), Act::EndTask("x".into()), Act::Session(Session::SignOut)] {
             assert!(!for_anybody(&act) && !for_anybody(&Act::Do(vec![Act::Close, act])));
         }
         // It is asked in the one place where something starts without a hand, before a yes is asked for and before anything runs.
         let chosen = body(include_str!("../hear.rs"), "pub fn chosen(&mut self");
-        let holds = chosen.find("check::unknown(self.st.by, self.st.voice) && !crate::acts::check::for_anybody(&act)").unwrap();
+        let holds = chosen.find("match fate(&act, self.st.by, self.st.voice) {").unwrap();
         assert!(holds < chosen.find("self.ask_yes(acts)").unwrap() && holds < chosen.find("self.ears.chosen = Some").unwrap());
+        // It ends there: what waits never comes to the line that starts something.
+        let waits = &chosen[chosen.find("Fate::Waits => {").unwrap()..chosen.find("Fate::Asks => {").unwrap()];
+        assert!(waits.contains("return self.speak(") && !waits.contains("self.ears.chosen"));
+        assert_eq!(chosen.matches("self.ears.chosen = Some").count(), 1);
+        // After a click one program is closed and the laptop is locked at once, as it says in the README.
+        for said in ["lock", "close notepad"] {
+            assert_eq!(fate(&first(said), By::Hand, None), Fate::Now, "{said}");
+        }
+    }
+    /// How it was opened, whether it was spoken or typed, and what it is about. A click that opened the panel is no yes to what
+    /// is spoken afterwards.
+    #[test]
+    fn what_is_spoken_changes_no_plan_and_starts_no_pilot_however_the_panel_was_opened() {
+        use smooth_core::brain::may;
+        use smooth_core::reply::Answer;
+        let mut st = crate::planner::sample();
+        // Something was changed by the bar just now, so "undo" is about that.
+        crate::planner::just_wrote(&mut st, "Moved Choir: today at 19:10");
+        let said = "in my planner do the thing";
+        let plan = |list: &str| smooth_core::reply::read(&format!(r#"{{"plan":{list}}}"#), st.now).unwrap();
+        let planned = |a: &Answer| Act::Planned(st.changed(&a.plan, said).unwrap());
+        // What the helper wrote: the name, the answer, and whether it is asked about when it was typed.
+        let from_helper = [
+            ("add", plan(r#"[{"do":"add_task","title":"Buy milk","date":"2027-05-13"}]"#), false),
+            ("add a block", plan(r#"[{"do":"add_block","subject":"Geometry","title":"Video 2","date":"2027-05-13","start":"17:00","end":"18:00"}]"#), false),
+            ("move", plan(r#"[{"do":"change","id":"b1","start":"19:10"}]"#), false),
+            ("tick by the helper", plan(r#"[{"do":"tick","id":"b1","on":true}]"#), false),
+            ("undo", plan(r#"[{"do":"undo"}]"#), false),
+            ("delete", plan(r#"[{"do":"delete","id":"b1"}]"#), true),
+            ("a task that repeats", plan(r#"[{"do":"change","id":"t1","time":"19:10"}]"#), true),
+        ];
+        let inside = Answer { pilot: Some(smooth_core::reply::Inside { app: "Notepad".into(), goal: "Write milk".into() }), ..Default::default() };
+        let pilot = Act::Pilot(crate::pilot::Wish { said: said.into(), app: "Notepad".into(), goal: "Write milk".into() });
+        let message = Act::WhatsApp(smooth_core::whatsapp::Note { who: "Q Zebrano".into(), words: "I am late".into() });
+        let tick = st.planned("tick video 1 geometry").unwrap().1;
+        let undo = st.planned("undo that").unwrap().1;
+        assert!(matches!(&undo, Act::Planned(e) if e.will == "Take back: Moved Choir: today at 19:10" && !e.asks), "it says what it takes back");
+        let mut wrong = vec![];
+        for (opened, by, voice) in [("click", By::Hand, None), ("click, learned voice", By::Hand, Some(true)), ("name", By::Name, None), ("name, learned voice", By::Name, Some(true)), ("name, another voice", By::Name, Some(false))] {
+            let mut is = |what: &str, got: String, want: &str| {
+                if got != want {
+                    wrong.push(format!("{opened} x spoken x {what}: {got}, not {want}"));
+                }
+            };
+            for (what, a, _) in &from_helper {
+                is(what, format!("{:?}", may(by, voice, a, said, false)), "Wait");
+                is(what, format!("{:?}", fate(&planned(a), by, voice)), "Waits");
+                is(what, format!("{:?}", fate(&Act::Do(vec![Act::Close, planned(a)]), by, voice)), "Waits");
+            }
+            is("undo in words of the bar", format!("{:?}", fate(&undo, by, voice)), "Waits");
+            is("Pilot by the helper", format!("{:?}", may(by, voice, &inside, said, false)), "Wait");
+            is("Pilot", format!("{:?}", fate(&pilot, by, voice)), "Waits");
+            // Shown in full, and only a hand can answer it.
+            is("WhatsApp", format!("{:?}", fate(&message, by, voice)), if unknown(by, voice) { "Waits" } else { "Asks" });
+            // A tick is all that a voice may write.
+            is("tick", format!("{:?}", fate(&tick, by, voice)), "Now");
+            // And something nobody has thought of waits by itself.
+            is("something new", format!("{:?}", fate(&Act::Uninstall("x".into()), by, voice)), "Waits");
+        }
+        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+        // Typed, the row waits for Enter, and that Enter is the hand. What loses something asks once more.
+        for (what, a, asks) in &from_helper {
+            assert_eq!(needs_yes(&planned(a)), *asks, "typed x {what}");
+        }
+        assert!(needs_yes(&message) && !needs_yes(&tick) && !needs_yes(&undo));
+        let acts = include_str!("../acts.rs");
+        for line in ["Act::Planned(e) if e.asks => self.ask_yes(vec![Act::Planned(e)]),", "Act::Planned(e) => self.planner_edit(e),", "Act::WhatsApp(n) => self.ask_yes(vec![Act::WhatsApp(n)]),", "Act::Pilot(w) => self.fly(w),"] {
+            assert_eq!(acts.matches(line).count(), 1, "{line}");
+        }
+        // An answer to what was typed never starts by itself, and nothing but these lines writes a change or begins a flight.
+        assert!(include_str!("claude.rs").contains("if asked.itself { brain::may(self.by, self.voice, &answer, &self.brain_said, late) } else { Go::Wait }"));
+        let all = [include_str!("../acts.rs"), include_str!("../hear.rs"), include_str!("../pilot.rs"), include_str!("claude.rs"), include_str!("../search.rs"), include_str!("../whatsapp.rs"), include_str!("../planner.rs"), include_str!("../input.rs"), include_str!("../app.rs"), include_str!("../aloud.rs")];
+        let count = |what: &str| all.iter().map(|c| c.split("mod tests").next().unwrap().matches(what).count()).sum::<usize>();
+        assert_eq!((count("self.planner_edit("), count("self.fly("), count("self.ears.chosen = Some(")), (1, 1, 1));
+        assert_eq!(OWN.split("mod tests").next().unwrap().matches("self.planner_edit(").count(), 1, "after the yes");
+        // Nor is a spoken yes one for the plan.
+        for (what, a, _) in &from_helper {
+            st.confirm = Some(Confirm { acts: vec![Act::Volume(3), Act::Planned(smooth_core::pulse::edit::Edits { asks: true, ..match Act::Planned(st.changed(&a.plan, said).unwrap()) { Act::Planned(e) => e, _ => unreachable!() } })], title: "x".into(), by: By::Hand, voice: Some(true), aloud: false, prior: None, left: None });
+            assert!(st.asks_plan(), "{what}");
+        }
+        assert!(body(include_str!("../hear.rs"), "fn heard_yes(&mut self").contains("self.st.asks_to_send() || self.st.asks_pilot() || self.st.asks_plan() => {}"));
+        assert!(body(OWN, "pub fn ask_yes(&mut self, acts: Vec<Act>)").contains("let by_voice = by_voice && !acts.iter().any(plans);"));
     }
     /// Without a learned voice a yes is never heard: no microphone is opened for it, and none is asked for.
     #[test]
     fn without_a_learned_voice_only_a_hand_says_yes() {
         let ask = body(OWN, "pub fn ask_yes(&mut self, acts: Vec<Act>)");
-        assert!(ask.contains("let aloud = voice::knows_him();") && ask.contains("if aloud {\n            self.speak(Aloud::Confirm(title, left));\n            self.listen_after(For::Yes);"));
+        assert!(ask.contains("let aloud = by_voice && voice::knows_him();") && ask.contains("if aloud {\n            self.speak(Aloud::Confirm(title, left));\n            self.listen_after(For::Yes);"));
         assert!(ask.contains("self.speak(Aloud::Press(title, left));"));
         assert!(body(OWN, "pub fn listen_next(&mut self)").contains("!voice::knows_him()"));
         let mut st = state();
@@ -640,7 +803,7 @@ mod tests {
         assert!(look.contains("if !t.given_up.is_empty() {") && look.contains("let all = t.all_lost(lost.iter()"));
         assert!(body(OWN, "pub fn drop_yes(&mut self)").contains("self.not_done("));
         assert!(body(OWN, "fn look_later(&mut self").contains("trial.given_up.is_empty() &&"));
-        assert!(body(OWN, "fn not_done(&mut self").contains("format!(\"{line}. {s}\")"));
+        assert!(body(OWN, "fn not_done(&mut self").contains("sentences(&[&line, s])"));
     }
     #[test]
     fn what_cannot_be_seen_is_not_called_done() {

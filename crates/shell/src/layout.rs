@@ -5,6 +5,7 @@ use crate::ui::Ctx;
 use crate::views::bar;
 use smooth_compose::painter::Shared;
 use smooth_core::config::{Edge, Island};
+use smooth_core::float;
 use smooth_core::layout::{fit_apps, grow, row, Item, Placed};
 use smooth_core::{rect, Rect};
 use std::cmp::Ordering;
@@ -12,15 +13,80 @@ use std::cmp::Ordering;
 pub const MARGIN: f32 = 8.0;
 /// The strip kept free for the bar. A number of its own: it stays as high as it is, whatever the islands on it measure.
 pub const STRIP: f32 = 58.0;
+/// With the dock it is higher, for the gap between the dock and the window above it.
+const DOCK_STRIP: f32 = 76.0;
+pub fn strip(st: &State) -> f32 {
+    if look::docks(st) { DOCK_STRIP } else { STRIP }
+}
 /// The row is in the middle of the strip: how far that is from the edge of the screen.
-const LINE: f32 = STRIP / 2.0;
+fn line(st: &State) -> f32 {
+    strip(st) / 2.0
+}
 /// How far the bar reaches from the edge of the screen.
 pub fn reach(st: &State) -> f32 {
-    LINE + look::of(st).pill / 2.0
+    line(st) + (if look::docks(st) { look::DOCK_HIGH } else { look::of(st).pill }) / 2.0
+}
+/// The dock below the islands of the row, and the middles between them, where a thin line stands.
+pub fn dock(st: &State, ctx: Ctx, places: &[(Island, Rect)]) -> Option<(Rect, Vec<f32>)> {
+    look::docks(st).then_some(())?;
+    let away = |i: Island| i == Island::Desktop || up_there(st, ctx.monitor, i);
+    let mut row: Vec<Rect> = places.iter().filter(|p| !away(p.0)).map(|p| p.1).collect();
+    row.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let (first, last) = (row.first()?, row.last()?);
+    let y = if st.cfg.bar.edge == Edge::Bottom { ctx.h - line(st) } else { line(st) } - look::DOCK_HIGH / 2.0;
+    let x = first.x - look::DOCK_SIDE;
+    let r = rect(x, y, last.right() + look::DOCK_SIDE - x, look::DOCK_HIGH);
+    Some((r, row.windows(2).map(|w| (w[0].right() + w[1].x) / 2.0).collect()))
 }
 
 /// How far the pill that stands alone is from the top of the screen.
 pub const TOP: f32 = 8.0;
+/// The strip at the top with the pill and the signs in it, and how high both are there. 44 and 35 pixels at the size Small
+/// took too much of the screen, so it is 32 and 26.
+pub const CROWN: f32 = 36.0;
+pub const CROWN_HIGH: f32 = 30.0;
+/// As high as the pill is there while it has two lines to say. It hangs over the strip then, and only for so long.
+pub const CROWN_TALL: f32 = 40.0;
+/// The signs stand beside the pill at the top of this screen, in a strip that windows leave free.
+pub fn signs_on_top(st: &State, monitor: isize) -> bool {
+    st.cfg.bar.signs_top && look::docks(st) && pill_on_top(st, monitor)
+}
+/// Whether this one hangs at the top of this screen while the bar is at the bottom.
+pub fn up_there(st: &State, monitor: isize, i: Island) -> bool {
+    match i {
+        Island::Pill => pill_on_top(st, monitor),
+        Island::Signs => true,
+        _ => false,
+    }
+}
+/// How high an island is there while nothing has grown, and how far what hangs at the top is from the edge.
+pub fn rest(st: &State, monitor: isize, i: Island) -> f32 {
+    match i {
+        Island::Pill if signs_on_top(st, monitor) && bar::two_high(st) => CROWN_TALL,
+        Island::Pill | Island::Signs if signs_on_top(st, monitor) => CROWN_HIGH,
+        Island::Pill => look::of(st).pill,
+        _ => look::of(st).island,
+    }
+}
+pub fn top(st: &State, monitor: isize) -> f32 {
+    if signs_on_top(st, monitor) { (CROWN - CROWN_HIGH) / 2.0 } else { TOP }
+}
+/// Where the cards on the desktop may stand on a screen `h` units high: from this far down to this far down.
+pub fn desk(st: &State, monitor: isize, h: f32) -> (f32, f32) {
+    let top = if signs_on_top(st, monitor) {
+        // A message in the pill does not push the cards about.
+        CROWN + 6.0
+    } else if pill_on_top(st, monitor) {
+        self::top(st, monitor) + rest(st, monitor, Island::Pill) + 6.0
+    } else if st.cfg.bar.edge == Edge::Top {
+        strip(st) + 8.0
+    } else {
+        24.0
+    };
+    let bottom = if st.cfg.bar.edge == Edge::Bottom { h - strip(st) } else { h - 12.0 };
+    // Below the strip at the top, whatever stands there.
+    (top.max(CROWN + 6.0), bottom)
+}
 /// The pill is the one for the top, with the orb in it.
 pub fn high(st: &State) -> bool {
     st.cfg.bar.pill_top && st.cfg.bar.edge == Edge::Bottom
@@ -35,7 +101,10 @@ pub fn pill_on_top(st: &State, monitor: isize) -> bool {
 /// `grown`: an island that has turned into a panel of that size; the others make room for it.
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
     let top = pill_on_top(st, ctx.monitor);
-    let order: &Vec<_> = &st.cfg.bar.order.iter().copied().filter(|i| *i != Island::Desktop).collect();
+    let signs = signs_on_top(st, ctx.monitor);
+    // The time takes the place of the signs in the row.
+    let place = |i: Island| if signs && i == Island::Status { Island::Clock } else { i };
+    let order: &Vec<_> = &st.cfg.bar.order.iter().copied().filter(|i| *i != Island::Desktop).map(place).collect();
     // The corner on the right is kept free, and as much on the left, so that the row stays in the middle.
     let l = look::of(st);
     let side = MARGIN + bar::CORNER + l.gap;
@@ -77,9 +146,9 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         placed = grow(&placed, i, s.0, hold, ctx.w, l.gap, side);
     }
     let bottom = st.cfg.bar.edge == Edge::Bottom;
-    let line = if bottom { ctx.h - LINE } else { LINE };
+    let line = if bottom { ctx.h - line(st) } else { line(st) };
     let place = |p: Placed<Island>| {
-        let rest = if p.kind == Island::Pill { l.pill } else { l.island };
+        let rest = rest(st, ctx.monitor, p.kind);
         let h = match grown {
             Some((i, s)) if i == p.kind => s.1,
             _ => rest,
@@ -88,12 +157,18 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         (p.kind, rect(p.x, if bottom { line + rest / 2.0 - h } else { line - rest / 2.0 }, p.w, h))
     };
     // It takes its width from the song or the message, and nobody makes room for it.
+    let top_edge = self::top(st, ctx.monitor);
     let alone = (top && order.contains(&Island::Pill)).then(|| {
         let (w, h) = bar::size(st, sh, *ctx, Island::Pill);
-        (Island::Pill, rect(((ctx.w - w) / 2.0).round(), TOP, w, h))
+        (Island::Pill, rect(((ctx.w - w) / 2.0).round(), top_edge, w, h))
+    });
+    // They end where the window below them ends.
+    let signs = signs.then(|| {
+        let (w, h) = bar::size(st, sh, *ctx, Island::Signs);
+        (Island::Signs, rect(ctx.w - float::GAP - w, top_edge, w, h))
     });
     let corner = (Island::Desktop, rect(ctx.w - MARGIN - bar::CORNER, line - l.island / 2.0, bar::CORNER, l.island));
-    placed.into_iter().map(place).chain(alone).chain([corner]).collect()
+    placed.into_iter().map(place).chain(alone).chain(signs).chain([corner]).collect()
 }
 
 /// A panel of size `s` that floats next to `from`, away from the edge.
@@ -101,14 +176,15 @@ pub fn above(st: &State, ctx: Ctx, from: Rect, s: (f32, f32), gap: f32) -> Rect 
     let x = (from.cx() - s.0 / 2.0).clamp(MARGIN, (ctx.w - s.0 - MARGIN).max(MARGIN));
     let y = if st.cfg.bar.edge == Edge::Bottom { from.y.min(ctx.h - reach(st) + 3.0) - gap - s.1 } else { from.bottom().max(reach(st) - 3.0) + gap };
     // What belongs to the pill up there opens below it, also while it is only a line.
-    let y = if pill_on_top(st, ctx.monitor) && from.cy() < ctx.h / 2.0 { TOP + bar::swollen(st, ctx).map_or(look::of(st).pill, bar::swollen_height) + gap.min(8.0) } else { y };
+    let y = if pill_on_top(st, ctx.monitor) && from.cy() < ctx.h / 2.0 { top(st, ctx.monitor) + bar::grown_height(st, ctx).unwrap_or(rest(st, ctx.monitor, Island::Pill)) + gap.min(8.0) } else { y };
     rect(x, y.clamp(MARGIN, (ctx.h - s.1 - MARGIN).max(MARGIN)), s.0, s.1)
 }
 /// A menu at a point: beside the pointer, or next to the bar, never off the screen.
 pub fn at(st: &State, ctx: Ctx, x: f32, y: f32, s: (f32, f32)) -> Rect {
     let bottom = st.cfg.bar.edge == Edge::Bottom;
-    if if bottom { y > ctx.h - STRIP } else { y < STRIP } {
-        return above(st, ctx, rect(x, if bottom { ctx.h - STRIP } else { STRIP }, 0.0, 0.0), s, 4.0);
+    let strip = strip(st);
+    if if bottom { y > ctx.h - strip } else { y < strip } {
+        return above(st, ctx, rect(x, if bottom { ctx.h - strip } else { strip }, 0.0, 0.0), s, 4.0);
     }
     let top = if y + s.1 > ctx.h - MARGIN { y - s.1 } else { y };
     rect(x.clamp(MARGIN, (ctx.w - s.0 - MARGIN).max(MARGIN)), top.clamp(MARGIN, (ctx.h - s.1 - MARGIN).max(MARGIN)), s.0, s.1)
@@ -169,6 +245,29 @@ mod tests {
                 assert!(r.y - 3.0 >= top && r.bottom() + 3.0 <= bottom, "{i:?} {r:?}");
                 assert_eq!(r.cy(), (top + bottom) / 2.0, "{i:?}");
             }
+        }
+    }
+    /// The dock holds the whole row, and with that much room on both sides. No line of it runs through an island.
+    #[test]
+    fn the_dock_holds_the_row() {
+        use smooth_core::config::Dress;
+        let sh = shared();
+        for (edge, top) in [(Edge::Bottom, true), (Edge::Bottom, false), (Edge::Top, false)] {
+            let (mut ctx, mut st) = screen(1920.0, 1080.0);
+            assert!(dock(&st, ctx, &[]).is_none());
+            (st.cfg.bar.edge, st.cfg.bar.pill_top, st.cfg.bar.look) = (edge, top, Dress::Dock);
+            st.cfg.bar.order = vec![Island::Claude, Island::Apps, Island::Pill, Island::Status, Island::Memory];
+            let v = islands(&st, &sh, &mut ctx, None);
+            let (r, lines) = dock(&st, ctx, &v).unwrap();
+            let on: Vec<_> = v.iter().filter(|p| p.0 != Island::Desktop && !(top && p.0 == Island::Pill)).collect();
+            assert_eq!(lines.len(), on.len() - 1);
+            for (i, p) in &on {
+                assert!(p.x - r.x >= 3.9 && r.right() - p.right() >= 3.9 && p.y > r.y && p.bottom() < r.bottom(), "{i:?} {p:?} {r:?}");
+                assert!((p.cy() - r.cy()).abs() < 0.01 && lines.iter().all(|x| *x < p.x || *x > p.right()), "{i:?}");
+            }
+            // It floats: something of the wallpaper is on both sides of it, and it fits into its strip.
+            let (above, below) = if edge == Edge::Bottom { (r.y - (ctx.h - strip(&st)), ctx.h - r.bottom()) } else { (strip(&st) - r.bottom(), r.y) };
+            assert!((above, below) == (9.0, 9.0) && (r.cx() - ctx.w / 2.0).abs() <= 1.0, "{above} {below} {r:?}");
         }
     }
     /// A full bar: the chats, the programs, the pill with a song in it, the signs and the clock, the memory. Six pins, ten
@@ -258,6 +357,63 @@ mod tests {
         assert!(!pill_on_top(&st, 0));
         (st.cfg.bar.edge, st.main_screen) = (Edge::Bottom, 7);
         assert!(pill_on_top(&st, 7) && !pill_on_top(&st, 8));
+    }
+    /// The pill in the middle and the signs at the right, both in a strip that is
+    /// free of windows; below only the chats, the programs, the time and the memory.
+    #[test]
+    fn the_signs_can_stand_at_the_top() {
+        use smooth_core::config::Dress;
+        let sh = shared();
+        for w in [1920.0 / 0.88, 1366.0 / 0.88, 1280.0] {
+            let (mut ctx, mut st) = screen(w, 1080.0 / 0.88);
+            (st.cfg.bar.look, st.cfg.bar.pill_top, st.cfg.bar.signs_top, st.cfg.bar.island) = (Dress::Dock, true, true, true);
+            st.cfg.bar.order = vec![Island::Claude, Island::Apps, Island::Pill, Island::Status, Island::Memory];
+            st.battery = Some(smooth_platform::power::Battery { percent: 100, charging: true, plugged: true, saver: false, minutes: None });
+            (st.keyboard, st.track) = (0x0409, Some(bar::tests::song()));
+            let v = islands(&st, &sh, &mut ctx, None);
+            assert_eq!(v.iter().map(|p| p.0).collect::<Vec<_>>(), [Island::Claude, Island::Apps, Island::Clock, Island::Memory, Island::Pill, Island::Signs, Island::Desktop]);
+            let at = |i: Island| v.iter().find(|p| p.0 == i).unwrap().1;
+            let (pill, signs) = (at(Island::Pill), at(Island::Signs));
+            for r in [pill, signs] {
+                assert!((r.y, r.h, r.bottom()) == (3.0, CROWN_HIGH, CROWN - 3.0), "{r:?}");
+            }
+            assert!((pill.cx() - w / 2.0).abs() <= 1.0 && (signs.right() - (w - float::GAP)).abs() < 0.01 && signs.x > pill.right() + 20.0, "{pill:?} {signs:?}");
+            // The dock is round the four that are left, and in the middle.
+            let (dock, lines) = dock(&st, ctx, &v).unwrap();
+            assert!((dock.cx() - w / 2.0).abs() <= 1.0 && lines.len() == 3 && dock.y > 1080.0, "{dock:?}");
+            // What is opened from there hangs below it, and the pill may still grow.
+            assert!(above(&st, ctx, signs, (384.0, 500.0), 10.0).y >= CROWN);
+            st.swollen = Some(crate::state::Swollen { monitor: 0, orb: 145.0 });
+            let large = islands(&st, &sh, &mut ctx, None).into_iter().find(|i| i.0 == Island::Pill).unwrap().1;
+            assert!(large.y == 3.0 && large.h > 150.0 && large.x <= pill.x);
+            // Without the dock, on another screen or with the pill in the row everything is where it was.
+            let whole = |st: &State, ctx: &mut Ctx| islands(st, &sh, ctx, None).iter().any(|p| p.0 == Island::Status) && !signs_on_top(st, ctx.monitor);
+            st.main_screen = 7;
+            assert!(whole(&st, &mut ctx));
+            (st.main_screen, st.cfg.bar.look) = (0, Dress::Clear);
+            assert!(whole(&st, &mut ctx));
+            (st.cfg.bar.look, st.cfg.bar.pill_top) = (Dress::Dock, false);
+            assert!(whole(&st, &mut ctx));
+        }
+    }
+    /// The strip is low, so two lines get a pill of their own height, and nothing else moves for it.
+    #[test]
+    fn a_message_has_room_at_the_top_and_moves_nothing() {
+        use smooth_core::config::Dress;
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0 / 0.88, 1080.0 / 0.88);
+        (st.cfg.bar.look, st.cfg.bar.pill_top, st.cfg.bar.signs_top, st.cfg.bar.island) = (Dress::Dock, true, true, true);
+        let pill = |st: &State, ctx: &mut Ctx| islands(st, &sh, ctx, None).into_iter().find(|i| i.0 == Island::Pill).unwrap().1;
+        assert_eq!((pill(&st, &mut ctx).h, desk(&st, 0, 1200.0).0), (CROWN_HIGH, CROWN + 6.0));
+        st.track = Some(bar::tests::song());
+        for turn in [crate::state::Turn::Title, crate::state::Turn::Greeting] {
+            st.turn = turn;
+            assert_eq!(pill(&st, &mut ctx).h, CROWN_HIGH, "a song does not make it breathe");
+        }
+        let note = smooth_platform::notify::Note { id: 1, app: "Post".into(), aumid: String::new(), title: "Tea".into(), body: "At four".into(), at: 0, face: None, link: None };
+        st.toast = Some(Toast { no: 1, note, until: std::time::Instant::now() + std::time::Duration::from_secs(60), to: To::Sender });
+        let r = pill(&st, &mut ctx);
+        assert_eq!((r.y, r.h, desk(&st, 0, 1200.0).0), (3.0, CROWN_TALL, CROWN + 6.0));
     }
     /// Or it would lose the pointer by growing, shrink, get it back, and flicker.
     #[test]

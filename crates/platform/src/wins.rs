@@ -2,6 +2,7 @@
 use crate::util::{file_stem, hwnd, id, process_path, reg_keys, reg_text, text};
 use crate::Post;
 use smooth_core::layout::land;
+use smooth_core::looks::{self, Fix, Under};
 use smooth_core::place::{self, Edges, Move, Side, Spot};
 use smooth_core::{rect, Rect};
 use std::cell::{Cell, RefCell};
@@ -98,6 +99,10 @@ fn on_taskbar(h: HWND) -> bool {
     }
 }
 
+/// The program that this window belongs to, by its path, and the class of the window.
+pub fn whose(h: isize) -> (String, String) {
+    (owner_of(hwnd(h)).exe, class(hwnd(h)))
+}
 fn window_aumid(h: HWND) -> Option<String> {
     unsafe {
         let s: IPropertyStore = SHGetPropertyStoreForWindow(h).ok()?;
@@ -755,6 +760,83 @@ pub fn fullscreen(h: isize) -> Option<isize> {
         is_fullscreen_window(&class(w), style, IsZoomed(w).as_bool(), r, i.rcMonitor).then_some(m.0 as isize)
     }
 }
+fn is_desktop(w: HWND) -> bool {
+    matches!(class(w).as_str(), "Progman" | "WorkerW")
+}
+/// Whether the icons of the desktop are away because of us.
+static NO_ICONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Take the icons of Windows off the desktop, or give them back. Nothing is written into Windows: a new Explorer shows them
+/// again, and then `look` makes sure of it once more. Icons that he switched off in Windows himself stay away.
+pub fn desktop_icons(on: bool, look: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if NO_ICONS.swap(!on, Relaxed) == !on && !look {
+        return;
+    }
+    let (list, his) = (icon_list(), crate::util::reg_u32(windows::Win32::System::Registry::HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "HideIcons") == Some(1));
+    if let Some(list) = list.filter(|l| unsafe { IsWindowVisible(*l).as_bool() } != on && !(on && his)) {
+        // Explorer may be busy, and nobody waits for it here.
+        let _ = unsafe { ShowWindowAsync(list, if on { SW_SHOWNA } else { SW_HIDE }) };
+    }
+}
+/// The list with the icons. It is in the window of the desktop, or in one of those behind it.
+fn icon_list() -> Option<HWND> {
+    let child = |of: Option<HWND>, after: Option<HWND>, class: PCWSTR| unsafe { FindWindowExW(of, after, class, None) }.ok().filter(|w| !w.is_invalid());
+    let inside = |w: HWND| child(Some(w), None, w!("SHELLDLL_DefView")).and_then(|v| child(Some(v), None, w!("SysListView32")));
+    child(None, None, w!("Progman")).and_then(inside).or_else(|| {
+        let mut w = child(None, None, w!("WorkerW"));
+        for _ in 0..200 {
+            let here = w?;
+            if let Some(l) = inside(here) {
+                return Some(l);
+            }
+            w = child(None, Some(here), w!("WorkerW"));
+        }
+        None
+    })
+}
+/// What a window that lies on the desktop needs so that it is seen there and nowhere else. Only looks.
+pub fn desk_fix(h: isize) -> Fix {
+    let me = unsafe { GetCurrentProcessId() };
+    let mut own = RECT::default();
+    if unsafe { GetWindowRect(hwnd(h), &mut own) }.is_err() {
+        return Fix::Stay;
+    }
+    let below = std::iter::successors(Some(hwnd(h)), |w| unsafe { GetWindow(*w, GW_HWNDNEXT) }.ok().filter(|w| !w.is_invalid())).skip(1).take(2000);
+    looks::desk_fix(
+        behind_desktop(h),
+        below.map(|w| unsafe {
+            let (mut r, mut both) = (RECT::default(), RECT::default());
+            if !IsWindowVisible(w).as_bool() || GetWindowRect(w, &mut r).is_err() || !IntersectRect(&mut both, &r, &own).as_bool() {
+                Under::Other
+            } else if is_desktop(w) {
+                Under::Desktop
+            } else if pid(w) == me || IsIconic(w).as_bool() || cloaked(w) || click_through(WINDOW_EX_STYLE(GetWindowLongW(w, GWL_EXSTYLE) as u32)) {
+                Under::Other
+            } else {
+                Under::App
+            }
+        }),
+    )
+}
+/// The highest window of the desktop that lies over `h`, where the middle of `h` is.
+pub fn desktop_over(h: isize) -> Option<isize> {
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(hwnd(h), &mut r) }.ok()?;
+    let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    let (mut w, mut found) = (hwnd(h), None);
+    // The order may change while we go through it, so not for ever.
+    for _ in 0..2000 {
+        w = match unsafe { GetWindow(w, GW_HWNDPREV) } {
+            Ok(p) if !p.is_invalid() => p,
+            _ => break,
+        };
+        let mut d = RECT::default();
+        if unsafe { IsWindowVisible(w).as_bool() && is_desktop(w) && GetWindowRect(w, &mut d).is_ok() } && x >= d.left && x < d.right && y >= d.top && y < d.bottom {
+            found = Some(id(w));
+        }
+    }
+    found
+}
 /// "Show desktop" cannot minimise every window. Some, like a full-screen game, stay as they are and the desktop comes in
 /// front of them: they are not minimised, and still nothing of them is seen.
 pub fn behind_desktop(h: isize) -> bool {
@@ -771,7 +853,7 @@ pub fn behind_desktop(h: isize) -> bool {
                 Ok(p) if !p.is_invalid() => p,
                 _ => return false,
             };
-            if !IsWindowVisible(w).as_bool() || !matches!(class(w).as_str(), "Progman" | "WorkerW") {
+            if !IsWindowVisible(w).as_bool() || !is_desktop(w) {
                 continue;
             }
             let mut d = RECT::default();
@@ -827,6 +909,9 @@ pub fn stands(list: impl Iterator<Item = isize>, monitor: isize, strip: (i32, i3
     }
     None
 }
+pub fn zoomed(h: isize) -> bool {
+    unsafe { IsZoomed(hwnd(h)).as_bool() }
+}
 /// Does what is visible of a window reach into this part of a monitor (`left, top, right, bottom`)?
 pub fn reaches(h: isize, monitor: isize, (l, t, r, b): (i32, i32, i32, i32)) -> bool {
     unsafe {
@@ -842,6 +927,17 @@ pub fn reaches(h: isize, monitor: isize, (l, t, r, b): (i32, i32, i32, i32)) -> 
         }
         q.left < r && q.right > l && q.top < b && q.bottom > t
     }
+}
+/// How large a window is as it is seen; none for one that is minimised.
+pub fn size(h: isize) -> Option<(f32, f32)> {
+    let w = HWND(h as _);
+    let mut q = RECT::default();
+    unsafe {
+        if IsIconic(w).as_bool() || DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut q as *mut _ as _, size_of::<RECT>() as u32).is_err() && GetWindowRect(w, &mut q).is_err() {
+            return None;
+        }
+    }
+    (q.right > q.left && q.bottom > q.top).then_some(((q.right - q.left) as f32, (q.bottom - q.top) as f32))
 }
 /// Windows itself says a full-screen game is running.
 pub fn game_running() -> bool {

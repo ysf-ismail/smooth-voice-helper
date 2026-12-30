@@ -99,6 +99,19 @@ pub fn flat(c: &Compositor, r: Rect, col: Color) -> Result<SpriteVisual> {
     v.SetOffset(v3(r.x, r.y))?;
     Ok(v)
 }
+/// What lies behind the window, blurred again on top of the blur of Windows. Only in a window that asked for that.
+pub fn frosted(c: &Compositor, r: Rect, sigma: f32) -> Result<SpriteVisual> {
+    let behind = c.CreateHostBackdropBrush()?;
+    let source = windows::UI::Composition::CompositionEffectSourceParameter::Create(h!("behind"))?;
+    let effect = crate::effect::Effect::blur(source.cast::<windows::Graphics::Effects::IGraphicsEffectSource>()?, sigma);
+    let brush = c.CreateEffectFactory(&effect)?.CreateBrush()?;
+    brush.SetSourceParameter(h!("behind"), &behind)?;
+    let v = c.CreateSpriteVisual()?;
+    v.SetBrush(&brush)?;
+    v.SetSize(v2(r.w, r.h))?;
+    v.SetOffset(v3(r.x, r.y))?;
+    Ok(v)
+}
 /// A round light that fades to nothing at its edge.
 pub fn soft(c: &Compositor, r: Rect, col: Color) -> Result<SpriteVisual> {
     let v = c.CreateSpriteVisual()?;
@@ -395,6 +408,66 @@ impl Pulse {
     }
     pub fn place(&self, r: Rect) -> Result<()> {
         self.visual.SetOffset(v3(r.x, r.y))
+    }
+}
+
+/// A sign that fills up step by step, over and over: something is being joined. `arrived`: a light that goes outwards once.
+pub struct Waves {
+    pub visual: ContainerVisual,
+    _steps: Vec<Layer>,
+}
+impl Waves {
+    /// `r` in pixels. `steps`: the same sign, each fuller than the one before.
+    pub fn new(gfx: &Rc<Gfx>, r: Rect, k: f32, steps: &[char], size: f32, col: Color, still: bool) -> Result<Waves> {
+        let c = &gfx.compositor;
+        let visual = c.CreateContainerVisual()?;
+        let ease = c.CreateCubicBezierEasingFunction(v2(0.23, 1.0), v2(0.32, 1.0))?;
+        let mut all = vec![];
+        for (n, glyph) in steps.iter().enumerate() {
+            let l = gfx.layer()?;
+            l.paint(r.w / k, r.h / k, k, |p| p.icon(*glyph, rect(0.0, 0.0, r.w / k, r.h / k), size, col))?;
+            if !still {
+                let from = 0.06 + 0.66 * n as f32 / steps.len() as f32;
+                let a = c.CreateScalarKeyFrameAnimation()?;
+                a.InsertKeyFrame(0.0, 0.0)?;
+                a.InsertKeyFrame(from, 0.0)?;
+                a.InsertKeyFrameWithEasingFunction(from + 0.14, 1.0, &ease)?;
+                a.InsertKeyFrame(0.88, 1.0)?;
+                a.InsertKeyFrame(1.0, 0.0)?;
+                a.SetDuration(span(Duration::from_millis(1300)))?;
+                a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+                l.visual.StartAnimation(h!("Opacity"), &a)?;
+            }
+            visual.Children()?.InsertAtTop(&l.visual)?;
+            all.push(l);
+        }
+        visual.SetOffset(v3(r.x, r.y))?;
+        Ok(Waves { visual, _steps: all })
+    }
+    pub fn arrived(gfx: &Rc<Gfx>, r: Rect, col: Color, still: bool) -> Result<Waves> {
+        let c = &gfx.compositor;
+        let visual = c.CreateContainerVisual()?;
+        let light = c.CreateSpriteVisual()?;
+        light.SetBrush(&crate::play::light(c, col)?)?;
+        light.SetSize(v2(r.w, r.h))?;
+        light.SetCenterPoint(v3(r.w / 2.0, r.h / 2.0))?;
+        light.SetOpacity(0.0)?;
+        if !still {
+            let ease = c.CreateCubicBezierEasingFunction(v2(0.23, 1.0), v2(0.32, 1.0))?;
+            let a = c.CreateScalarKeyFrameAnimation()?;
+            a.InsertKeyFrame(0.0, 0.9)?;
+            a.InsertKeyFrame(1.0, 0.0)?;
+            a.SetDuration(span(Duration::from_millis(900)))?;
+            light.StartAnimation(h!("Opacity"), &a)?;
+            let s = c.CreateVector3KeyFrameAnimation()?;
+            s.InsertKeyFrame(0.0, Vector3 { X: 0.4, Y: 0.4, Z: 1.0 })?;
+            s.InsertKeyFrameWithEasingFunction(1.0, Vector3 { X: 1.6, Y: 1.6, Z: 1.0 }, &ease)?;
+            s.SetDuration(span(Duration::from_millis(900)))?;
+            light.StartAnimation(h!("Scale"), &s)?;
+        }
+        visual.Children()?.InsertAtTop(&light)?;
+        visual.SetOffset(v3(r.x, r.y))?;
+        Ok(Waves { visual, _steps: vec![] })
     }
 }
 

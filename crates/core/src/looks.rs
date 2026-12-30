@@ -1,5 +1,6 @@
 //! The bigger looks: an orb over the whole screen, a weather card, his photos and a planet. Each has its own switch and
 //! all of them are off until he turns them on. Here is what decides about them; the drawing is in the shell.
+use crate::date::Date;
 use crate::feeds::Sky;
 
 /// Everything that keeps a look away, or takes it off the screen again.
@@ -40,6 +41,69 @@ impl Voice {
     pub fn orb(self) -> bool {
         self.by_name && self.panel && !self.asks && (self.listens || self.thinks || self.speaks)
     }
+}
+
+/// Everything that keeps the away screen off the screen, or takes it off again. Rather not than wrongly.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rest {
+    pub locked: bool,
+    pub screen_off: bool,
+    /// Something is full screen, a game runs or a talk is being given.
+    pub full_screen: bool,
+    /// Another program has the microphone or the camera.
+    pub call: bool,
+    /// Music or a film is playing: which of the two it is cannot be told.
+    pub plays: bool,
+    /// A program has asked Windows to leave the screen on.
+    pub screen_held: bool,
+    /// The helper listens, thinks, speaks or waits for a yes.
+    pub helper: bool,
+    /// A panel or a menu of the bar is open.
+    pub panel: bool,
+    /// Energy is being saved.
+    pub saver: bool,
+}
+impl Rest {
+    pub fn free(self) -> bool {
+        self == Rest::default()
+    }
+}
+
+/// What lies in the pile of windows, seen from a card on the desktop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Under {
+    /// The desktop itself.
+    Desktop,
+    /// A window of a program that is seen where the card is.
+    App,
+    Other,
+}
+/// What a card on the desktop needs so that it is seen on the desktop and nowhere else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fix {
+    Stay,
+    /// The desktop lies over it: "show desktop" raised it, or Explorer started again.
+    OverDesktop,
+    /// It lies over a window of a program.
+    Lower,
+}
+/// `covered`: the desktop is over the card. `below`: the windows under it, the nearest first.
+pub fn desk_fix(covered: bool, below: impl IntoIterator<Item = Under>) -> Fix {
+    if covered {
+        return Fix::OverDesktop;
+    }
+    match below.into_iter().find(|u| *u != Under::Other) {
+        Some(Under::App) => Fix::Lower,
+        _ => Fix::Stay,
+    }
+}
+
+/// Until this hour a reading from before midnight is still shown: better an old sky than a card that goes away.
+const NIGHT: i64 = 6;
+/// Whether a reading whose first day is `day` may still be shown at `now`, in local seconds.
+pub fn still_good(day: Date, now: i64) -> bool {
+    let today = Date::of(now);
+    day == today || day == today.add(-1) && now.rem_euclid(86400) / 3600 < NIGHT
 }
 
 /// What the sky has to say about the next hours.
@@ -89,7 +153,7 @@ pub enum Stage {
     Clouds,
     Alive,
 }
-/// From 0 (bare rock) to 1 (every to-do of today is ticked).
+/// From 0 (bare rock) to 1 (every block of today is ticked).
 pub fn grown(done: usize, total: usize) -> f32 {
     if total == 0 {
         0.0
@@ -107,7 +171,7 @@ pub fn stage(done: usize, total: usize) -> Stage {
         _ => Stage::Clouds,
     }
 }
-/// Whether a to-do was ticked since the last look. Both: the day, and how many were ticked. The first look of a day tells
+/// Whether a block was ticked since the last look. Both: the day, and how many were ticked. The first look of a day tells
 /// only what was there already.
 pub fn ticked(before: Option<(i64, usize)>, now: (i64, usize)) -> bool {
     before.is_some_and(|b| b.0 == now.0 && now.1 > b.1)
@@ -273,5 +337,44 @@ mod tests {
     fn only_photos_are_shown() {
         assert!(is_photo("a.JPG") && is_photo("b.png") && is_photo("c d.jpeg"));
         assert!(!is_photo("a.mp4") && !is_photo("jpg") && !is_photo("._a.jpg") && !is_photo("a.jpg.txt"));
+    }
+    #[test]
+    fn any_one_thing_keeps_the_away_screen_off() {
+        let free = Rest::default();
+        assert!(free.free());
+        for r in [
+            Rest { locked: true, ..free },
+            Rest { screen_off: true, ..free },
+            Rest { full_screen: true, ..free },
+            Rest { call: true, ..free },
+            Rest { plays: true, ..free },
+            Rest { screen_held: true, ..free },
+            Rest { helper: true, ..free },
+            Rest { panel: true, ..free },
+            Rest { saver: true, ..free },
+        ] {
+            assert!(!r.free(), "{r:?}");
+        }
+    }
+    #[test]
+    fn a_card_is_moved_only_when_it_is_not_on_the_desktop() {
+        use Under::{App, Desktop, Other};
+        // "Show desktop": the desktop is over it.
+        assert_eq!(desk_fix(true, []), Fix::OverDesktop);
+        assert_eq!(desk_fix(true, [App]), Fix::OverDesktop);
+        // Where it belongs: nothing but the desktop under it, so it is left alone and cannot blink.
+        for below in [vec![], vec![Desktop], vec![Other, Other, Desktop], vec![Desktop, App]] {
+            assert_eq!(desk_fix(false, below.clone()), Fix::Stay, "{below:?}");
+        }
+        // The windows came back and it was left over one of them.
+        assert_eq!(desk_fix(false, [Other, App, Desktop]), Fix::Lower);
+    }
+    #[test]
+    fn a_reading_of_last_evening_is_good_until_the_morning() {
+        let day = Date { y: 2026, m: 12, d: 31 };
+        assert!(still_good(day, day.at(0)) && still_good(day, day.at(23 * 60 + 59)));
+        let next = Date { y: 2027, m: 1, d: 1 };
+        assert!(still_good(day, next.at(5 * 60 + 59)));
+        assert!(!still_good(day, next.at(6 * 60)) && !still_good(day, day.add(-1).at(60)));
     }
 }

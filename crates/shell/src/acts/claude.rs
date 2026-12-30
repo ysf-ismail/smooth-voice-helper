@@ -39,6 +39,8 @@ struct Asked {
     /// Nobody pressed anything for it, and what comes back may be started like an order. Not so where it went for
     /// `ai.anyone`: then it waits, like the answer to a typed sentence.
     itself: bool,
+    /// Facts of the planner went along: they are for this question and no later one.
+    plan: bool,
     /// It went for `ai.anyone`: nobody knows who asked. It is not remembered for the next question either.
     anyone: bool,
 }
@@ -47,6 +49,8 @@ pub struct Mind {
     asked: Option<Asked>,
     failures: u32,
     before: Vec<(Instant, Before)>,
+    /// The process that answers remembers what it was told, and the last thing it was told had facts of the planner.
+    told_plan: bool,
     /// The number of the last job of the worker.
     last: u32,
     /// The jobs that are being looked at.
@@ -68,9 +72,9 @@ impl Mind {
             self.note(said, &h.title, now);
         }
     }
-    /// Another one answers from now on: what was said before does not go out again.
+    /// Another one answers from now on, or the planner is switched off: what was said before does not go out again.
     pub fn settings_changed(&mut self, was: &Config, now: &Config) {
-        if was.ai.maker != now.ai.maker {
+        if was.ai.maker != now.ai.maker || was.home.pulse && !now.home.pulse {
             self.before.clear();
         }
     }
@@ -79,6 +83,10 @@ impl Mind {
         if let Some(a) = &mut self.asked {
             a.anyone = anyone;
         }
+    }
+    /// A question goes out, with facts of the planner or without. Whether the process has to be a new one for it.
+    fn fresh_for(&mut self, facts: bool) -> bool {
+        std::mem::replace(&mut self.told_plan, facts)
     }
     /// The hand has done something since he was asked, so what comes back is not done by itself any more.
     pub fn by_hand(&mut self) {
@@ -95,7 +103,8 @@ impl Mind {
 impl State {
     /// This sentence is on its way.
     fn asks(&mut self, m: &mut Mind, id: u32, said: &str, itself: bool, now: Instant) {
-        m.asked = Some(Asked { id, since: now, itself, anyone: false });
+        let plan = !self.planner_facts(said).is_empty();
+        m.asked = Some(Asked { id, since: now, itself, plan, anyone: false });
         m.trial = None;
         (self.brain, self.brain_said) = (Brain::Thinking(now), said.into());
     }
@@ -115,9 +124,9 @@ impl State {
                 let late = late(asked.itself, self.voice, now.saturating_duration_since(asked.since));
                 let go = if asked.itself { brain::may(self.by, self.voice, &answer, &self.brain_said, late) } else { Go::Wait };
                 // Where there is nothing to do, he may say at once what he has to say.
-                let done = answer.deeds.is_empty();
+                let done = answer.deeds.is_empty() && answer.pilot.is_none() && answer.plan.is_empty();
                 self.confirm = None;
-                if let Some(say) = answer.say.as_ref().filter(|_| done && !asked.anyone) {
+                if let Some(say) = answer.say.as_ref().filter(|_| done && !asked.plan && !asked.anyone) {
                     m.note(&self.brain_said, say, now);
                 }
                 self.brain = Brain::Answer { answer, done };
@@ -167,6 +176,8 @@ impl State {
                 Some(Aloud::Reply(answer.say.iter().filter(|_| *done).chain([&part]).cloned().collect::<Vec<_>>().join(" ")))
             }
             Brain::Answer { answer, done: true } => answer.say.clone().map(Aloud::Reply),
+            // What cannot be done in the planner is said, and not that it waits.
+            Brain::Answer { answer, .. } if !answer.plan.is_empty() && self.changed(&answer.plan, &self.brain_said).is_err() => self.changed(&answer.plan, &self.brain_said).err().map(Aloud::Reply),
             Brain::Answer { .. } if go != Go::Now => Some(Aloud::Waits),
             _ => None,
         }
@@ -232,6 +243,22 @@ impl State {
 }
 
 
+/// How many of the sentences before go along with the next question, once the helper has answered this one. For the tests elsewhere.
+#[cfg(test)]
+pub(crate) fn tried(st: &mut State, said: &str, say: &str) -> usize {
+    let (mut m, now) = (Mind::default(), Instant::now());
+    st.asks(&mut m, 1, said, true, now);
+    st.comes_back(&mut m, 1, Ok(Answer { say: Some(say.into()), ..Default::default() }), now);
+    m.recent(now).len()
+}
+/// The same after this row was chosen.
+#[cfg(test)]
+pub(crate) fn chose(said: &str, row: &Hit) -> usize {
+    let (mut m, now) = (Mind::default(), Instant::now());
+    m.did(said, row, now);
+    m.recent(now).len()
+}
+
 /// How a job of the worker went, for the pill and the message: that it is done, or why it is not. `None` while it is at it.
 fn went(j: &Job) -> Option<String> {
     Some(match j.answer.as_ref()? {
@@ -261,11 +288,11 @@ fn first_words(said: &str) -> String {
 }
 
 impl App {
-    pub(super) fn claude(&self) -> Setup {
-        Setup::of(&self.st.cfg.ai)
+    pub(crate) fn claude(&self) -> Setup {
+        Setup::of(&self.st.cfg.ai, self.st.may_change_plan())
     }
     /// Whether he may be asked at all. Automatic checks never start him.
-    pub(super) fn may_ask(&self) -> bool {
+    pub(crate) fn may_ask(&self) -> bool {
         self.st.cfg.ai.brain && !self.run.hands_off && !self.locked && !self.playing && self.st.brain_rests.is_none_or(|t| t <= Instant::now())
     }
     /// What goes to the quick half. `report`: what came of the round before.
@@ -286,11 +313,17 @@ impl App {
             before: self.mind.recent(now),
             know: [store::read(&file(brain::MEMORY)), crate::replies::outside_now(&self.st).filter(|_| smooth_core::question::about_outside(said))].into_iter().flatten().collect::<Vec<_>>().join("\n"),
             report,
+            planner: self.st.planner_facts(said),
+            items: self.st.planner_items(said),
         };
         brain::question(&if anyone { ask.for_anyone() } else { ask })
     }
     /// The question goes to the quick half.
     pub(super) fn send_quick(&mut self, said: &str, report: Vec<brain::Report>, anyone: bool) -> u32 {
+        // Somebody whose voice nobody knows gets no facts, see `for_anyone`.
+        if self.mind.fresh_for(!anyone && !self.st.planner_facts(said).is_empty()) {
+            claude::forget();
+        }
         let line = self.question_line(said, report, anyone);
         claude::ask(&Setup { anyone, ..self.claude() }, line, self.link.post(Msg::Brain))
     }
@@ -337,7 +370,10 @@ impl App {
     }
     /// The line in Ask is a different one. What was asked about the old one does not matter any more.
     pub fn line_changed(&mut self) {
-        if self.st.brain_said != self.st.draft(Field::Search).trim() {
+        self.planner_line();
+        self.message_dropped();
+        // A question about something in a program stays until it is answered: what is typed is the answer.
+        if self.st.brain_said != self.st.draft(Field::Search).trim() && !self.st.asks_pilot() {
             self.st.confirm = None;
             self.ears.then = None;
         }
@@ -365,6 +401,11 @@ impl App {
         if let Some(itself) = self.st.sends(said, voice::knows_him) {
             self.ask_for(said, itself, !itself);
         }
+    }
+    /// Something else is on the panel now, so nobody waits for that answer.
+    pub fn forget_asked(&mut self) {
+        self.st.forget_question(&mut self.mind);
+        self.mind.trial = None;
     }
     /// End the quick half: a game, the lock, or it is not wanted any more. The worker goes on.
     pub fn forget_claude(&mut self) {
@@ -415,7 +456,7 @@ impl App {
                         Trouble::Nonsense
                     })
                 });
-                let r = r.map(|a| self.st.cfg.ai.maker.takes(a));
+                let r = r.map(|a| self.st.cfg.ai.maker.takes(a, self.st.cfg.ai.pilot, self.st.may_change_plan()));
                 let Some(go) = self.st.comes_back(&mut self.mind, id, r, now) else { return };
                 let said = self.st.brain_said.clone();
                 let missed = match &self.st.brain {
@@ -483,7 +524,7 @@ impl App {
             return;
         }
         let Some(act) = crate::search::answered(&self.st) else { return };
-        let row = self.st.results.iter().find(|h| crate::search::helps(h) && matches!(h.act, Act::Do(_) | Act::Work(_)));
+        let row = self.st.results.iter().find(|h| crate::search::helps(h) && matches!(h.act, Act::Do(_) | Act::Work(_) | Act::Pilot(_) | Act::Planned(_)));
         // Without a row that says what will happen, nothing happens.
         let Some(title) = row.map(|h| h.title.clone()) else { return };
         self.chosen(act, title);
@@ -498,7 +539,7 @@ impl App {
         for h in self.st.results.iter().filter(|h| crate::search::helps(h)) {
             match &h.act {
                 Act::Do(v) => acts.extend(v.iter().cloned()),
-                a @ (Act::Work(_) | Act::Keep(_) | Act::Tell(..)) => acts.push(a.clone()),
+                a @ (Act::Work(_) | Act::Keep(_) | Act::Tell(..) | Act::Planned(_)) => acts.push(a.clone()),
                 _ => {}
             }
         }
@@ -600,10 +641,11 @@ mod tests {
     }
 
     #[test]
-    fn another_maker_forgets_what_was_said() {
+    fn another_maker_or_no_planner_forgets_what_was_said() {
         let now = Instant::now();
         let kept = |change: &dyn Fn(&mut Config)| {
-            let was = Config::default();
+            let mut was = Config::default();
+            was.home.pulse = true;
             let mut is = was.clone();
             change(&mut is);
             let mut m = Mind::default();
@@ -613,8 +655,17 @@ mod tests {
         };
         assert_eq!(kept(&|_| {}), 1);
         assert_eq!(kept(&|c| c.ai.maker = smooth_core::config::Maker::Gemini), 0);
-        assert_eq!(kept(&|c| c.home.todo = false), 1);
+        assert_eq!(kept(&|c| c.home.pulse = false), 0);
         assert!(include_str!("../app.rs").contains("self.mind.settings_changed(&was, &now);"));
+    }
+    #[test]
+    fn what_has_heard_the_planner_does_not_hear_the_next_question() {
+        let mut m = Mind::default();
+        // It is a new process exactly where the last question had facts.
+        assert_eq!([false, true, false, false].map(|facts| m.fresh_for(facts)), [false, false, true, false]);
+        let send = crate::app::body(include_str!("claude.rs"), "pub(super) fn send_quick(");
+        assert!(send.find("fresh_for(").unwrap() < send.find("claude::ask(").unwrap() && send.contains("claude::forget();"));
+        assert!(!include_str!("check.rs").contains("claude::ask("));
     }
     #[test]
     fn an_answer_to_an_old_question_is_ignored() {

@@ -78,6 +78,10 @@ pub enum Menu {
     File(String),
     Bar,
     Power,
+    /// The program that is on a call, and Windows' mute.
+    Mic,
+    /// A card on the desktop.
+    Desk,
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(u32),
@@ -231,6 +235,12 @@ pub enum Act {
     AskClose(String),
     /// His yes to what is shown.
     Yes,
+    /// Tick (`true`) or untick in his planner: the changes as Pulse takes them, and their names.
+    Planner(bool, String, Vec<String>),
+    /// Change his planner: something new, moved, gone, or the last change taken back.
+    Planned(smooth_core::pulse::edit::Edits),
+    /// One WhatsApp message. Doing it only asks; it is sent after his yes, see `whatsapp`.
+    WhatsApp(smooth_core::whatsapp::Note),
     /// Open the list of what did not work, or throw it away.
     Missed(bool),
     /// Seconds more for the timer that runs.
@@ -258,6 +268,15 @@ pub enum Act {
     Work(String),
     WorkStop(u32),
     WorkSeen(u32),
+    /// Something to be done inside a program, see `pilot`.
+    Pilot(crate::pilot::Wish),
+    /// His yes to the question of the one with this number, and his no. The first only ever stands in `Confirm`.
+    PilotYes(u32),
+    PilotNo,
+    /// What he answers, "go on", and the end of it.
+    PilotSays(String),
+    PilotGo,
+    PilotStop,
     /// Which of his chats, and the words for it.
     Tell(String, String),
     /// One sentence for the memory.
@@ -266,6 +285,14 @@ pub enum Act {
     TimerPause,
     TimerStop,
     Tab(Tab),
+    /// Another side of the card under the pointer.
+    Card(CardTab),
+    /// The download in the pill is put away. It goes on all the same.
+    DownloadHide,
+    /// Windows' own mute of the microphone.
+    MicMute(bool),
+    /// Everything away from the desktop, or back onto it: our cards and the icons of Windows.
+    DeskClear(bool),
     /// Copy it and put it where the user was writing.
     Paste(u64),
     StashCopy(u64),
@@ -303,6 +330,11 @@ pub enum Act {
     Bluetooth(bool),
     Connect(String, bool),
     Disconnect,
+    /// Show what can be done with this network, or put it away.
+    Network(String),
+    /// By the name of its profile.
+    AutoJoin(String, bool),
+    Forget(String),
     Output(String),
     Mute,
     NextKeyboard,
@@ -514,6 +546,34 @@ pub struct Swollen {
     pub orb: f32,
 }
 
+/// A file that is on its way to the disk. `share`: how much of it is there, where the whole size is known.
+/// Whoever watches the downloads fills `State::downloads`, and marks the pill as changed. The name is for the screen only.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Download {
+    pub name: String,
+    pub share: Option<f32>,
+}
+
+/// Which side of the card under the pointer is on show.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CardTab {
+    #[default]
+    Music,
+    Timer,
+    Stash,
+    Todo,
+    Notes,
+}
+
+/// Which of the three the small island shows while music plays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Turn {
+    #[default]
+    Tiny,
+    Title,
+    Greeting,
+}
+
 /// What the pill is showing while closed; the first that applies.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pill {
@@ -530,6 +590,8 @@ pub enum Pill {
     Timer,
     /// The worker, or its answer that nobody has looked at.
     Work,
+    /// Something is being downloaded.
+    Download { name: String, share: Option<f32> },
     Media,
     Next(usize),
     Idle,
@@ -601,6 +663,21 @@ pub struct State {
     pub speaking: Option<String>,
     /// Only `App::crowd` and the timer it waits for write it.
     pub swollen: Option<Swollen>,
+    pub downloads: Vec<Download>,
+    /// The ring in the dock: around which program, what it shows, and what its name says besides.
+    pub ring: Option<(String, crate::downloads::Ring, String)>,
+    pub call: Option<crate::call::Call>,
+    /// The names of those that were put away with the cross.
+    pub put_away: Vec<String>,
+    /// The side of the card under the pointer.
+    pub card: CardTab,
+    pub turn: Turn,
+    /// When the song on show began, for the turns.
+    pub turn_since: Instant,
+    /// Today's blocks of study, for the line in the pill at the top and for what stands beside the orb.
+    pub day_blocks: Vec<smooth_core::day::Block>,
+    /// What was last read of his planner.
+    pub plan: crate::planner::Plan,
     /// It understands any sentence, not only "open" and a name.
     pub free: bool,
 
@@ -655,6 +732,9 @@ pub struct State {
     pub voice: Option<bool>,
     /// The jobs of the worker, the oldest first.
     pub work: Vec<Job>,
+    /// What is being done inside a program just now, and the last ones that are over.
+    pub flight: Option<crate::pilot::Flight>,
+    pub flown: std::collections::VecDeque<crate::pilot::Flown>,
 
     // The interface itself.
     pub tab: Tab,
@@ -670,11 +750,17 @@ pub struct State {
     pub selected: usize,
     pub screen_day: i64,
     pub wifi_ask: Option<String>,
+    /// The network whose choices are open.
+    pub wifi_open: Option<String>,
     pub switch: Vec<isize>,
+    /// How large those windows are, for their cards in depth.
+    pub shapes: std::collections::HashMap<isize, (f32, f32)>,
     pub monitor: isize,
     /// The main screen; 0 until the screens are known.
     pub main_screen: isize,
     pub claude_ready: bool,
+    /// The helper has shown on this laptop that it keeps its hands off everything, so it may be let into a program.
+    pub held: bool,
     pub autostart: bool,
 }
 
@@ -725,6 +811,15 @@ impl State {
             ear: Ear::Off,
             speaking: None,
             swollen: None,
+            downloads: vec![],
+            ring: None,
+            call: None,
+            put_away: vec![],
+            card: Default::default(),
+            turn: Default::default(),
+            turn_since: Instant::now(),
+            day_blocks: vec![],
+            plan: Default::default(),
             free: false,
             stats: Default::default(),
             cpu: Default::default(),
@@ -762,6 +857,8 @@ impl State {
             by: By::Hand,
             voice: None,
             work: vec![],
+            flight: None,
+            flown: Default::default(),
             tab: Tab::Stash,
             day: Date::of(now),
             month: false,
@@ -773,10 +870,13 @@ impl State {
             selected: 0,
             screen_day: 0,
             wifi_ask: None,
+            wifi_open: None,
             switch: vec![],
+            shapes: Default::default(),
             monitor: 0,
             main_screen: 0,
             claude_ready: false,
+            held: false,
             autostart: false,
         }
     }
@@ -861,12 +961,17 @@ impl State {
             Pill::Toast
         } else if self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
+        } else if self.flight.is_some() {
+            // Its stop button is there for as long as it works.
+            Pill::Work
         } else if !self.due.is_empty() {
             Pill::Due
         } else if self.timer.is_some() {
             Pill::Timer
         } else if self.job().is_some() {
             Pill::Work
+        } else if let Some(d) = self.download() {
+            d
         } else if self.track.as_ref().is_some_and(|t| t.playing) {
             Pill::Media
         } else if let Some(i) = self.next_event() {
@@ -877,6 +982,17 @@ impl State {
             Pill::Media
         } else {
             Pill::Idle
+        }
+    }
+    /// What the pill says about the downloads. Of several only their number: no share is made up for them together.
+    pub fn download(&self) -> Option<Pill> {
+        if self.downloads.iter().all(|d| self.put_away.contains(&d.name)) {
+            return None;
+        }
+        match &self.downloads[..] {
+            [] => None,
+            [d] => Some(Pill::Download { name: d.name.clone(), share: d.share.map(|v| v.clamp(0.0, 1.0)) }),
+            all => Some(Pill::Download { name: tr("{} downloads").replace("{}", &all.len().to_string()), share: None }),
         }
     }
     /// The job of the worker that the pill tells about: the one it is doing, or else the first whose answer nobody has
@@ -975,11 +1091,12 @@ mod tests {
         st.timer = Some(Timer { total: 60, ends: soon, paused: None, focus: false });
         st.work = vec![Job { id: 1, said: "x".into(), since: soon, step: String::new(), answer: None, seen: false }];
         st.track = Some(track(true));
+        st.downloads = vec![Download { name: "map.zip".into(), share: Some(0.4) }];
         st.events = vec![Event { title: "Tea".into(), place: String::new(), start: st.now + 60, end: st.now + 120, all_day: false }];
         st.cfg.alerts.agents = Agents::All;
         st.agents = Some(vec![Agent { id: "1".into(), title: "Notes".into(), project: String::new(), run: String::new(), phase: Phase::Working }]);
         type Gone = fn(&mut State);
-        let order: [(Pill, Gone); 13] = [
+        let order: [(Pill, Gone); 14] = [
             (Pill::Volume, |s| s.volume_until = None),
             (Pill::Mic, |s| s.mic_until = None),
             (Pill::Shot, |s| s.shot = None),
@@ -988,6 +1105,7 @@ mod tests {
             (Pill::Due, |s| s.due.clear()),
             (Pill::Timer, |s| s.timer = None),
             (Pill::Work, |s| s.work.clear()),
+            (Pill::Download { name: "map.zip".into(), share: Some(0.4) }, |s| s.put_away = vec!["map.zip".into()]),
             (Pill::Media, |s| s.track.as_mut().unwrap().playing = false),
             (Pill::Next(0), |s| s.events.clear()),
             (Pill::Agents, |s| s.agents = None),

@@ -68,6 +68,7 @@ pub const SITES: &[(&str, &str, &[&str])] = &[
     ("WhatsApp Web", "https://web.whatsapp.com/", &["whatsapp"]),
     ("Google", "https://www.google.com/", &[]),
     ("Google Maps", "https://www.google.com/maps", &["maps"]),
+    ("GitHub", "https://github.com/", &["جيت هاب", "جيتهاب"]),
 ];
 /// The page of the helper, for whom there is no program: "open Gemini". Only where it is the helper.
 const GEMINI: &[(&str, &str, &[&str])] = &[("Gemini", "https://gemini.google.com/", &["جيميناي", "جيمناي"])];

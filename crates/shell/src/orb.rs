@@ -30,7 +30,7 @@ pub fn state(st: &State) -> Orb {
         speaks: st.speaking.is_some(),
         hears: matches!(st.ear, Ear::Starting | Ear::On | Ear::Missed(_)),
         thinks: matches!(st.brain, Brain::Thinking(_)),
-        works: job(|j| j.answer.is_none()),
+        works: job(|j| j.answer.is_none()) || st.flight.is_some(),
         done: answered || job(|j| !j.seen && matches!(j.answer, Some(Ok(_)))),
         trouble: matches!(st.brain, Brain::Trouble(_)) || job(|j| !j.seen && matches!(j.answer, Some(Err(_)))),
     })

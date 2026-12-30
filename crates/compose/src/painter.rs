@@ -492,6 +492,14 @@ impl<'a> Painter<'a> {
             }
         }
     }
+    /// The whole image laid into depth by a matrix, its corner at (0, 0) before it. For the pictures that tests draw.
+    pub fn leaning(&self, b: &Bitmap, (w, h): (f32, f32), m: [[f32; 4]; 4], opacity: f32) {
+        let Some(img) = self.upload(b) else { return };
+        let [a, b, c, d] = m;
+        let m = windows_numerics::Matrix4x4 { M11: a[0], M12: a[1], M13: a[2], M14: a[3], M21: b[0], M22: b[1], M23: b[2], M24: b[3], M31: c[0], M32: c[1], M33: c[2], M34: c[3], M41: d[0], M42: d[1], M43: d[2], M44: d[3] };
+        let to = r(smooth_shapes::rect(0.0, 0.0, w, h));
+        unsafe { self.dc.DrawBitmap(&img, Some(&to), opacity, D2D1_INTERPOLATION_MODE_LINEAR, None, Some(&m)) }
+    }
     /// The whole image inside `a`, keeping its shape.
     pub fn image_fit(&self, b: &Bitmap, a: Rect, opacity: f32) {
         if !self.sees(a) {

@@ -83,7 +83,34 @@ fn crop(i: &Pixels, w: u32, h: u32) -> Pixels {
 }
 
 pub fn set(path: &str) -> bool {
+    // A check never changes the wallpaper of whoever runs it.
+    if std::env::var_os("SMOOTH_TEST").is_some() || !std::path::Path::new(path).is_file() {
+        return false;
+    }
     unsafe { desktop().and_then(|d| d.SetWallpaper(PCWSTR::null(), &HSTRING::from(path))).is_ok() }
+}
+
+/// Another picture on each screen by itself. `other`: which one, from what it shows now; `None` leaves that screen alone.
+/// Whether all went well.
+pub fn exchange(other: impl Fn(&str) -> Option<String>) -> bool {
+    if std::env::var_os("SMOOTH_TEST").is_some() {
+        return true;
+    }
+    let all = || -> Result<bool> {
+        unsafe {
+            let (d, mut well) = (desktop()?, true);
+            for i in 0..d.GetMonitorDevicePathCount()? {
+                let m = d.GetMonitorDevicePathAt(i)?;
+                let shown = d.GetWallpaper(PCWSTR(m.0)).map(take).unwrap_or_default();
+                if let Some(p) = other(&shown) {
+                    well &= std::path::Path::new(&p).is_file() && d.SetWallpaper(PCWSTR(m.0), &HSTRING::from(p.as_str())).is_ok();
+                }
+                CoTaskMemFree(Some(m.0 as _));
+            }
+            Ok(well)
+        }
+    };
+    all().unwrap_or(false)
 }
 
 /// Pictures to choose from: next to the current one, in Pictures\Wallpapers, and the ones that come with Windows.

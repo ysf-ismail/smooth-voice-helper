@@ -20,6 +20,8 @@ pub struct Wifi {
     pub connected: bool,
     /// What Windows calls it; not always the name of the network.
     pub profile: String,
+    /// Windows joins it by itself when it is near. Only of a known one.
+    pub auto: bool,
 }
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Bluetooth {
@@ -43,6 +45,12 @@ pub struct Net {
     pub blocked: bool,
     /// The network that could not be joined last time.
     pub failed: Option<String>,
+    /// Being joined right now. Empty: the radio has just been switched on, and Windows picks one it knows.
+    pub joining: Option<String>,
+    /// The last one that was joined from here, and when.
+    pub joined: Option<(String, std::time::Instant)>,
+    /// The way out goes through a tunnel. `name`, `wireless` and `bars` are those of the network under it.
+    pub vpn: bool,
     pub devices: Vec<Bluetooth>,
 }
 /// What the last `WifiPower` and `BluetoothPower` have come to.
@@ -69,8 +77,12 @@ pub enum Cmd {
     BluetoothPower(bool),
     Connect(String, Option<String>),
     /// See whether joining this network has worked; so many looks are left.
-    Check(String, u8),
+    Check { ssid: String, left: u8, new_password: bool },
     Disconnect,
+    /// Whether Windows may join this known network by itself.
+    Auto(String, bool),
+    /// Windows no longer knows it, nor its password.
+    Forget(String),
 }
 
 fn radio(kind: RadioKind) -> Option<Radio> {
@@ -83,10 +95,27 @@ fn power(kind: RadioKind, on: bool) {
     }
 }
 
+/// The kinds of adapter that are a network themselves: a cable, Wi-Fi, a mobile connection. Anything else is a tunnel.
+fn direct(kind: u32) -> bool {
+    matches!(kind, 6 | 71 | 243 | 244)
+}
+fn kind(p: &ConnectionProfile) -> u32 {
+    p.NetworkAdapter().and_then(|a| a.IanaInterfaceType()).unwrap_or(6)
+}
+/// The network a tunnel runs over; Wi-Fi before a cable, as virtual machines pass for cables.
+fn under() -> Option<ConnectionProfile> {
+    let up = |p: &ConnectionProfile| p.GetNetworkConnectivityLevel().is_ok_and(|l| l != NetworkConnectivityLevel::None);
+    let all: Vec<_> = NetworkInformation::GetConnectionProfiles().ok()?.into_iter().filter(|p| direct(kind(p)) && up(p)).collect();
+    all.iter().find(|p| kind(p) == 71).or(all.first()).cloned()
+}
 fn status(n: &mut Net) {
-    (n.online, n.name, n.wireless, n.bars) = (false, String::new(), false, 0);
-    let Ok(p) = NetworkInformation::GetInternetConnectionProfile() else { return };
+    (n.online, n.name, n.wireless, n.bars, n.vpn) = (false, String::new(), false, 0, false);
+    let Ok(mut p) = NetworkInformation::GetInternetConnectionProfile() else { return };
     n.online = p.GetNetworkConnectivityLevel().is_ok_and(|l| l == NetworkConnectivityLevel::InternetAccess);
+    n.vpn = !direct(kind(&p));
+    if n.vpn {
+        p = under().unwrap_or(p);
+    }
     n.wireless = p.IsWlanConnectionProfile().unwrap_or(false);
     n.name = p.ProfileName().map(|s| s.to_string()).unwrap_or_default();
     n.bars = p.GetSignalBars().and_then(|b| b.Value()).unwrap_or(4).min(4);
@@ -137,6 +166,7 @@ impl Wlan {
                     known: n.dwFlags & 2 != 0,
                     connected: n.dwFlags & 1 != 0,
                     profile: crate::util::text(&n.strProfileName),
+                    auto: false,
                 };
                 match out.iter_mut().find(|o| o.ssid == w.ssid) {
                     Some(o) => {
@@ -153,11 +183,14 @@ impl Wlan {
                 }
             }
             WlanFreeMemory(l as _);
+            for w in out.iter_mut().filter(|w| w.known) {
+                w.auto = self.saved(&w.profile).is_some_and(|(xml, _)| joins(&xml));
+            }
             out.sort_by_key(|w| (!w.connected, !w.known, std::cmp::Reverse(w.signal)));
             Ok(out)
         }
     }
-    /// `true` when a new password is being tried.
+    /// Whether anything is being tried.
     fn connect(&self, ssid: &str, password: Option<&str>) -> bool {
         let list = self.list().unwrap_or_default();
         // Gone since the list was shown.
@@ -180,13 +213,30 @@ impl Wlan {
         };
         let name = HSTRING::from(name);
         let c = WLAN_CONNECTION_PARAMETERS { wlanConnectionMode: wlan_connection_mode_profile, strProfile: PCWSTR(name.as_ptr()), dot11BssType: dot11_BSS_type_any, ..Default::default() };
-        unsafe { WlanConnect(self.handle, &self.interface, &c, None) };
-        password.is_some()
+        unsafe { WlanConnect(self.handle, &self.interface, &c, None) == 0 }
     }
     fn forget(&self, profile: &str) {
         unsafe {
             WlanDeleteProfile(self.handle, &self.interface, &HSTRING::from(profile), None);
         }
+    }
+    /// What Windows has saved about a network, its password as Windows locked it, and whether only this user has it.
+    fn saved(&self, profile: &str) -> Option<(String, u32)> {
+        unsafe {
+            let (mut xml, mut flags) = (PWSTR::null(), 0);
+            if WlanGetProfile(self.handle, &self.interface, &HSTRING::from(profile), None, &mut xml, Some(&mut flags), None) != 0 || xml.is_null() {
+                return None;
+            }
+            let s = xml.to_string().ok();
+            WlanFreeMemory(xml.0 as _);
+            Some((s?, flags))
+        }
+    }
+    fn auto(&self, profile: &str, on: bool) {
+        let Some((xml, flags)) = self.saved(profile) else { return };
+        let Some(new) = joining(&xml, on) else { return };
+        let mut why = 0;
+        unsafe { WlanSetProfile(self.handle, &self.interface, flags & WLAN_PROFILE_USER, &HSTRING::from(new), None, true, None, &mut why) };
     }
 }
 impl Drop for Wlan {
@@ -195,6 +245,22 @@ impl Drop for Wlan {
             WlanCloseHandle(self.handle, None);
         }
     }
+}
+const MODE: [&str; 2] = ["<connectionMode>", "</connectionMode>"];
+fn joins(xml: &str) -> bool {
+    // Without the line it is one that Windows joins by itself.
+    xml.split_once(MODE[0]).and_then(|(_, r)| r.split_once(MODE[1])).is_none_or(|(m, _)| m.trim() == "auto")
+}
+/// The same profile with that one line changed. `None`: it is not there exactly once, so it is left alone.
+fn joining(xml: &str, on: bool) -> Option<String> {
+    let (before, rest) = xml.split_once(MODE[0])?;
+    let (_, after) = rest.split_once(MODE[1])?;
+    if after.contains(MODE[0]) {
+        return None;
+    }
+    // Moving on to a better network belongs to the ones that are joined by themselves; Windows refuses it on the others.
+    let after = if on { after.to_string() } else { after.replace("<autoSwitch>true</autoSwitch>", "<autoSwitch>false</autoSwitch>") };
+    Some([before, MODE[0], if on { "auto" } else { "manual" }, MODE[1], &after].concat())
 }
 fn profile(ssid: &str, password: &str) -> String {
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
@@ -278,38 +344,69 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
         let mut last = None;
         let mut cmd = Cmd::Refresh;
         loop {
-            let scan = matches!(cmd, Cmd::Scan);
+            let scan = matches!(cmd, Cmd::Scan | Cmd::Auto(..) | Cmd::Forget(_));
             let ordered = matches!(cmd, Cmd::WifiPower(_) | Cmd::BluetoothPower(_));
             match cmd {
-                Cmd::WifiPower(on) => power(RadioKind::WiFi, on),
+                Cmd::WifiPower(on) => {
+                    power(RadioKind::WiFi, on);
+                    (net.joining, net.failed) = (on.then(String::new), None);
+                    if on {
+                        later(&own, LOOK, Cmd::Check { ssid: String::new(), left: LOOKS, new_password: false });
+                    }
+                }
                 Cmd::BluetoothPower(on) => power(RadioKind::Bluetooth, on),
                 Cmd::Connect(ssid, pw) => {
                     net.failed = None;
                     if Wlan::open().is_some_and(|w| w.connect(&ssid, pw.as_deref())) {
-                        later(&own, 1500, Cmd::Check(ssid, 10));
+                        net.joining = Some(ssid.clone());
+                        later(&own, LOOK, Cmd::Check { ssid, left: LOOKS, new_password: pw.is_some() });
+                    } else {
+                        (net.joining, net.failed) = (None, Some(ssid));
                     }
                     later(&own, 2500, Cmd::Scan);
                 }
-                Cmd::Check(ssid, left) => {
-                    if let Some(w) = Wlan::open() {
-                        let on = w.list().is_ok_and(|l| l.iter().any(|w| w.ssid == ssid && w.connected));
-                        if on {
+                Cmd::Check { ssid, left, new_password } => {
+                    // Another one may have been chosen since.
+                    let mine = net.joining.as_ref() == Some(&ssid);
+                    let list = Wlan::open().and_then(|w| w.list().ok()).unwrap_or_default();
+                    match list.iter().find(|w| w.connected && (ssid.is_empty() || w.ssid == ssid)).map(|w| w.ssid.clone()) {
+                        Some(on) => {
+                            if mine {
+                                (net.joining, net.joined, net.networks) = (None, Some((on, std::time::Instant::now())), list);
+                            }
                             later(&own, 0, Cmd::Scan);
-                        } else if left > 0 {
-                            later(&own, 1500, Cmd::Check(ssid, left - 1));
-                        } else {
+                        }
+                        None if left > 0 && (mine || new_password) => later(&own, LOOK, Cmd::Check { ssid, left: left - 1, new_password }),
+                        None => {
                             // A wrong password must not stay, or nobody would be asked for the right one.
-                            w.forget(&ssid);
-                            net.failed = Some(ssid);
+                            if let Some(w) = Wlan::open().filter(|_| new_password) {
+                                w.forget(&ssid);
+                            }
+                            if mine {
+                                (net.joining, net.failed) = (None, Some(ssid).filter(|s| !s.is_empty()));
+                            }
                             later(&own, 0, Cmd::Scan);
                         }
                     }
                 }
                 Cmd::Disconnect => unsafe {
+                    net.joining = None;
                     if let Some(w) = Wlan::open() {
                         WlanDisconnect(w.handle, &w.interface, None);
                     }
+                    later(&own, 600, Cmd::Scan);
                 },
+                Cmd::Auto(name, on) => {
+                    if let Some(w) = Wlan::open() {
+                        w.auto(&name, on);
+                    }
+                }
+                Cmd::Forget(name) => {
+                    if let Some(w) = Wlan::open() {
+                        w.forget(&name);
+                    }
+                    later(&own, 600, Cmd::Scan);
+                }
                 _ => {}
             }
             status(&mut net);
@@ -341,6 +438,9 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
     });
     tx
 }
+/// How often one looks whether a network has been joined, in milliseconds, and how many times.
+const LOOK: u64 = 700;
+const LOOKS: u8 = 22;
 fn later(tx: &Sender<Cmd>, ms: u64, c: Cmd) {
     let tx = tx.clone();
     std::thread::spawn(move || {
@@ -351,6 +451,23 @@ fn later(tx: &Sender<Cmd>, ms: u64, c: Cmd) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_tunnel_is_told_from_a_network() {
+        // A cable, Wi-Fi and a phone network; then what sing-tun and Wintun report, PPP and Windows' own tunnels.
+        assert!([6, 71, 243, 244].into_iter().all(super::direct) && ![53, 23, 131].into_iter().any(super::direct));
+    }
+    #[test]
+    fn only_the_way_of_joining_changes_in_a_profile() {
+        let p = super::profile("Home", "secret");
+        let off = super::joining(&p, false).unwrap();
+        assert!(super::joins(&p) && !super::joins(&off));
+        assert_eq!(super::joining(&off, true).unwrap(), p, "there and back, not a letter is lost");
+        assert_eq!(off.replace(">manual<", ">auto<"), p);
+        let moves = p.replace("<MSM>", "<autoSwitch>true</autoSwitch><MSM>");
+        assert!(super::joining(&moves, false).unwrap().contains("<autoSwitch>false<") && super::joining(&moves, true).unwrap() == moves);
+        assert_eq!(super::joining("<WLANProfile/>", false), None);
+        assert_eq!(super::joining(&[p.as_str(), &p].concat(), false), None);
+    }
     #[test]
     fn names_cannot_break_the_profile() {
         let p = super::profile("a<b>&\"c", "p&<w");

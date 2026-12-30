@@ -49,7 +49,7 @@ pub struct Ears {
     /// It may have been this instead, in the other language.
     other: Option<String>,
     /// Somebody said the wake word: the listening is going on already when the panel comes.
-    woken: Option<u32>,
+    pub(crate) woken: Option<u32>,
     /// The microphone is open for the wake word.
     pub(crate) watching: bool,
     /// This listening began with the wake word, and not with the hand.
@@ -77,6 +77,12 @@ fn typed(called: bool, since: Option<Instant>, now: Instant) -> Option<Instant> 
     (called && too_soon(since, now)).then_some(now)
 }
 
+/// The one gate for everything that is an answer to a question of ours: a yes, a "go on", what he chooses. By voice it counts only
+/// if the voice was compared and is his, and if it was heard clearly, however the microphone was opened. All the rest waits for
+/// Enter or a click, which do not come through here. An order that he gives by himself is another matter: see `his`.
+pub(crate) fn answers(voice: Option<bool>, whole: bool) -> bool {
+    whole && voice == Some(true)
+}
 fn his(by: By, voice: Option<bool>, learned: impl Fn() -> bool) -> bool {
     match (by, voice) {
         (_, Some(his)) => his,
@@ -109,7 +115,7 @@ fn recording() -> Option<String> {
 impl App {
     /// Whether it is this bar that has the microphone. Python belongs to others as well: it is ours only while our helper
     /// can be running.
-    fn own(&self, path: &str) -> bool {
+    pub(crate) fn own(&self, path: &str) -> bool {
         let ours = self.ears.watching || self.ears.turn.is_some() || self.waiting(Tick::Mic);
         std::env::current_exe().is_ok_and(|e| e.to_string_lossy().eq_ignore_ascii_case(path)) || ours && voice::listener().is_some_and(|l| l.eq_ignore_ascii_case(path))
     }
@@ -299,6 +305,7 @@ impl App {
     /// The hand does something, so nothing opens by itself any more.
     pub fn wait(&mut self) {
         self.mind.by_hand();
+        self.reads.cancel();
         self.ears.then = None;
         if self.ears.chosen.take().is_some() {
             self.cancel(Tick::Ask);
@@ -329,6 +336,7 @@ impl App {
                 self.listen_up();
             }
         }
+
         if self.ears.answering == Some(For::Yes) {
             return self.heard_yes(h);
         }
@@ -414,14 +422,17 @@ impl App {
             Heard::On => self.st.ear = Ear::On,
             Heard::Wait => self.st.ear = Ear::Starting,
             Heard::Else(t) => self.ears.other = Some(t),
-            Heard::Said(t, _) => {
+            Heard::Said(t, whole) => {
                 let other = self.ears.other.take();
-                let yes = self.st.voice == Some(true) && smooth_core::brain::says_yes(&t, other.as_deref());
+                let yes = smooth_core::brain::says_yes(&t, other.as_deref());
                 self.hush();
-                if yes {
-                    self.say_yes();
-                } else {
-                    self.drop_yes();
+                match yes {
+                    // A message, a step inside a program and a change of the plan wait for a hand, whoever has said it.
+                    true if self.st.asks_to_send() || self.st.asks_pilot() || self.st.asks_plan() => {}
+                    true if answers(self.st.voice, whole) => self.say_yes(),
+                    // Not clear enough: the question stays for Enter or a click.
+                    true => {}
+                    false => self.drop_yes(),
                 }
             }
             Heard::End(_) | Heard::Missed | Heard::Names => {
@@ -444,19 +455,23 @@ impl App {
     }
     /// This is done in a moment, and that is what the line says until then.
     pub fn chosen(&mut self, act: Act, title: String) {
-        // One place for all that goes without a hand. What not everybody may do is only shown where nobody knows who spoke.
-        if crate::acts::check::unknown(self.st.by, self.st.voice) && !crate::acts::check::for_anybody(&act) {
-            self.st.ear = Ear::Unsure;
-            self.dirty |= topic::SEARCH;
-            return self.speak(Aloud::Waits);
-        }
-        // And what needs a yes is asked about.
-        if crate::acts::check::needs_yes(&act) {
-            let acts = match act {
-                Act::Do(v) => v,
-                a => vec![a],
-            };
-            return self.ask_yes(acts);
+        use crate::acts::check::{fate, plans, Fate};
+        // One place for all that goes without a hand, and one rule for it.
+        match fate(&act, self.st.by, self.st.voice) {
+            Fate::Waits => {
+                self.st.ear = Ear::Unsure;
+                self.dirty |= topic::SEARCH;
+                // What would become of the plan is said, so nobody has to look for it.
+                return self.speak(if plans(&act) { Aloud::Press(title, None) } else { Aloud::Waits });
+            }
+            Fate::Asks => {
+                let acts = match act {
+                    Act::Do(v) => v,
+                    a => vec![a],
+                };
+                return self.ask_yes(acts);
+            }
+            Fate::Now => {}
         }
         self.ears.chosen = Some(act);
         self.st.ear = Ear::Got(title);
@@ -468,6 +483,9 @@ impl App {
     /// what has no end.
     fn any_sentence(&mut self, t: &str, whole: bool) {
         let other = self.ears.other.take();
+        if self.pilot_heard(t, whole) || self.message_heard(t, whole) {
+            return;
+        }
         let names = crate::search::names(&self.st);
         let names: Vec<&str> = names.iter().map(|n| n.as_str()).filter(|n| n.is_ascii()).collect();
         let clean = |t: &str| crate::search::spelled(&self.st, &names, t);
@@ -485,14 +503,20 @@ impl App {
         }
         self.st.ear = Ear::Unsure;
         self.mouth.was_told(&t);
-        self.go_on(clear && sure);
-        // It is one of ours, and waits for a hand because nobody knows who has said it. That was said, and it goes nowhere.
-        if clear && sure && self.may_do() && self.st.confirm.is_none() && self.ears.chosen.is_none() {
+        // A tick in the planner is no order the bar knows by itself, but one row says exactly what it does. "Undo that" is
+        // one of ours too, and `chosen` only shows it.
+        let tick = whole && self.st.results.first().is_some_and(|h| matches!(h.act, Act::Planner(..) | Act::Planned(_)) && !crate::search::helps(h));
+        self.go_on(clear && sure || tick);
+        // It is one of ours, and waits for a hand. That was said, and it goes nowhere.
+        if (clear && sure || tick) && self.may_do() && self.st.confirm.is_none() && self.ears.chosen.is_none() {
             return;
         }
         // Not one of ours. Perhaps Claude knows what is meant, unless there is more to come.
         if whole && self.ears.chosen.is_none() && self.st.confirm.is_none() && !smooth_core::deed::unfinished(&t) {
             self.consult(&t);
+        }
+        if self.planner_heard(&t, whole) {
+            return;
         }
         // What is being done answers for itself, and what Claude is asked is answered when he is ready.
         if self.ears.chosen.is_none() && self.st.confirm.is_none() && !matches!(self.st.brain, Brain::Thinking(_)) && self.may_do() {
@@ -522,6 +546,7 @@ impl App {
         self.dirty |= topic::SEARCH | topic::EDIT;
         sure
     }
+
     /// The bars move with the voice.
     fn loud(&mut self, v: f32) {
         if self.motion.reduced {
@@ -589,7 +614,31 @@ mod tests {
     }
     #[test]
     fn the_second_reading_cannot_turn_a_no_into_a_yes() {
-        assert!(body(include_str!("hear.rs"), "fn heard_yes(&mut self").contains("self.st.voice == Some(true) && smooth_core::brain::says_yes(&t, other.as_deref());"));
+        assert!(body(include_str!("hear.rs"), "fn heard_yes(&mut self").contains("true if answers(self.st.voice, whole) => self.say_yes(),"));
+    }
+    #[test]
+    fn every_spoken_answer_goes_through_one_gate() {
+        assert!(answers(Some(true), true));
+        for (voice, whole) in [(None, true), (Some(false), true), (Some(true), false), (None, false)] {
+            assert!(!answers(voice, whole), "{voice:?} {whole}");
+        }
+        // Whoever gives an answer on is either the hand, in `acts.rs`, or stands behind the gate. A new one has to come here first.
+        let all = [
+            ("acts.rs", include_str!("acts.rs")), ("hear.rs", include_str!("hear.rs")), ("pilot.rs", include_str!("pilot.rs")), ("check.rs", include_str!("acts/check.rs")), ("claude.rs", include_str!("acts/claude.rs")), ("search.rs", include_str!("search.rs")),
+            ("whatsapp.rs", include_str!("whatsapp.rs")), ("planner.rs", include_str!("planner.rs")), ("input.rs", include_str!("input.rs")), ("app.rs", include_str!("app.rs")), ("aloud.rs", include_str!("aloud.rs")),
+        ];
+        let who = |what: &str| -> Vec<&str> { all.iter().flat_map(|(n, c)| vec![*n; c.split("mod tests").next().unwrap().matches(what).count()]).collect() };
+        assert_eq!(who("self.say_yes()"), ["acts.rs", "hear.rs"]);
+        for answer in ["self.pilot_go()", "self.pilot_says("] {
+            assert_eq!(who(answer), ["acts.rs"], "{answer}");
+        }
+        // The gate is asked in the one place that hears an answer, and a message or a step in a program is never answered there.
+        assert_eq!(who("answers(self.st.voice, whole)"), ["hear.rs"]);
+        assert!(who("answers(voice, whole)").is_empty());
+        let yes = body(include_str!("hear.rs"), "fn heard_yes(&mut self");
+        assert!(yes.find("self.st.asks_to_send() || self.st.asks_pilot() || self.st.asks_plan()").unwrap() < yes.find("self.say_yes()").unwrap());
+        // Nothing that was heard ever chooses one of these by itself.
+        assert_eq!(who("self.chosen(Act::Yes"), Vec::<&str>::new());
     }
     #[test]
     fn who_calls_has_to_be_him() {

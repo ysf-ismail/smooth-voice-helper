@@ -43,10 +43,14 @@ choice!(
 choice!(Glass { Live, Wallpaper, Solid });
 choice!(
     /// The look of the bar: glass all along, or a green pill in the middle from which everything else steps back.
-    Dress { Clear, Heart }
+    Dress { Clear, Heart, Dock }
 );
 choice!(Theme { Dark, Light, Auto });
 choice!(MotionStyle { Springy, Calm });
+choice!(
+    /// How Alt+Tab shows the windows. Without animations it is always the grid.
+    SwitcherLook { Stack, Flow, Grid }
+);
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
@@ -104,6 +108,10 @@ pub enum Island {
     Claude,
     /// The corner that shows the desktop. It has a place of its own and never stands in the row.
     Desktop,
+    /// What Status falls apart into while the signs are at the top: the signs with the day up there, and the time, which
+    /// takes the place of Status in the row. Neither is ever in the order that he can change.
+    Signs,
+    Clock,
 }
 
 impl Island {
@@ -124,7 +132,7 @@ impl Island {
     ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
-        matches!(self, Island::Pill | Island::Apps | Island::Status | Island::Desktop)
+        matches!(self, Island::Pill | Island::Apps | Island::Status | Island::Desktop | Island::Signs | Island::Clock)
     }
 }
 
@@ -143,6 +151,7 @@ pub struct Config {
     pub feeds: Feeds,
     pub ai: Ai,
     pub looks: Looks,
+    pub evening: Evening,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -186,6 +195,7 @@ pub struct Look {
     pub accent: String,
     pub font: String,
     pub style: MotionStyle,
+    pub alt_tab: SwitcherLook,
     pub speed: MotionSpeed,
     pub marquee: bool,
     pub album_colour: bool,
@@ -199,13 +209,24 @@ pub struct Bar {
     pub edge: Edge,
     /// The pill leaves the bar and stands alone at the top of the main screen.
     pub pill_top: bool,
+    /// The pill at the top is tiny with music, and opens into a card under the pointer.
+    pub island: bool,
+    /// With that, and with the dock: a strip at the top that windows leave free, with the pill in the middle and the signs
+    /// at its right end. Only the time stays in the bar.
+    pub signs_top: bool,
     pub look: Dress,
     pub order: Vec<Island>,
     pub all_screens: bool,
     pub hide: Hide,
     /// Only while the bar never hides.
     pub reserve_space: bool,
+    /// With the dock: windows that fill the screen float over the wallpaper, with round corners.
+    pub float: bool,
     pub magnify: bool,
+    /// A ring around the browser in the dock while it downloads.
+    pub download_ring: bool,
+    /// A light beside the microphone sign while a program is on a call.
+    pub mic_light: bool,
     pub labels: bool,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
@@ -224,6 +245,8 @@ pub struct Home {
     pub notifications: bool,
     pub calendar: bool,
     pub focus_minutes: i64,
+    /// His own planner (Pulse): its questions are answered here, and today's blocks stand in the pill at the top.
+    pub pulse: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -233,8 +256,27 @@ pub struct WeatherCfg {
     pub units: Units,
 }
 
-/// The bigger looks. Every one of them is off until he turns it on.
+/// His wallpaper in the light of the hour: his own picture by day, and the same one at sunset and at night.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Evening {
+    pub on: bool,
+    /// Full paths. While one of them is missing nothing happens.
+    pub day: String,
+    pub sunset: String,
+    pub night: String,
+}
+impl Evening {
+    pub fn pictures(&self) -> [&str; 3] {
+        [&self.day, &self.sunset, &self.night]
+    }
+    pub fn ready(&self) -> bool {
+        self.pictures().iter().all(|p| !p.is_empty())
+    }
+}
+
+/// The bigger looks. Every one of them is off until he turns it on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Looks {
     /// The orb over the whole screen while it listens or speaks, after its name was said.
@@ -244,8 +286,28 @@ pub struct Looks {
     /// His photos out of `photos`. Nothing is read until a folder is chosen.
     pub slideshow: bool,
     pub photos: String,
-    /// A planet that grows with the to-dos of the day.
+    /// A planet that grows with the study blocks of the day.
     pub planet: bool,
+    /// The planet and the weather card stay on the desktop, below every window.
+    pub desktop: bool,
+    /// Today's study blocks and his to-dos as a list on the desktop.
+    pub todo: bool,
+    /// After so many minutes without the mouse or a key the away screen comes; 0 for never.
+    pub away: u32,
+    /// How far he pulled the cards on the desktop down from where they begin, in units.
+    pub down: u32,
+    /// Nothing is on the desktop: no cards of ours and no icons of Windows, until he wants them back.
+    pub clear: bool,
+}
+/// Work inside programs and WhatsApp messages. With `false` here neither can be switched on, and the settings show neither.
+pub const HANDS: bool = true;
+
+/// What is new is off in a file that does not have it, so an update changes no look and no habit. What a new installation
+/// begins with is written into its file by the setup.
+impl Default for Looks {
+    fn default() -> Self {
+        Looks { orb: false, weather: false, slideshow: false, photos: String::new(), planet: false, desktop: false, todo: false, away: 0, down: 0, clear: false }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -260,6 +322,8 @@ pub struct SearchCfg {
     pub wake: bool,
     /// The name of the program that web pages open in; empty: the one that Windows uses.
     pub browser: String,
+    /// "Open WhatsApp and tell ...": one message to one person, after his yes. Off until he switches it on.
+    pub whatsapp: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -329,6 +393,10 @@ pub struct Ai {
     /// How hard the quick half thinks: low, medium, high, xhigh or max. Anything else is low.
     pub brain_effort: String,
     pub work_model: String,
+    /// The helper may work inside programs (`pilot`). What it may do there is not decided by a setting, and neither is that every
+    /// step waits for Enter or a click.
+    pub pilot: bool,
+    pub pilot_model: String,
     /// What did not work is written down in `missed.txt`.
     pub missed: bool,
     /// The folder the worker may read in.
@@ -366,6 +434,7 @@ impl Default for Look {
             accent: String::new(),
             font: String::new(),
             style: MotionStyle::Springy,
+            alt_tab: SwitcherLook::Grid,
             speed: MotionSpeed::Normal,
             marquee: true,
             album_colour: true,
@@ -379,12 +448,17 @@ impl Default for Bar {
         Self {
             edge: Edge::Bottom,
             pill_top: false,
+            island: false,
+            signs_top: false,
             look: Dress::Clear,
             order: vec![Cpu, Status, Pill, Apps, Claude],
             all_screens: true,
             hide: Hide::Never,
             reserve_space: true,
+            float: true,
             magnify: true,
+            download_ring: false,
+            mic_light: false,
             labels: true,
             pins: None,
             hidden_apps: vec![],
@@ -395,7 +469,7 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
+        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25, pulse: false }
     }
 }
 impl Default for WeatherCfg {
@@ -405,7 +479,7 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: true, recent: true, all_apps: true, wake: false, browser: String::new() }
+        Self { engine: Engine::Google, files: true, recent: true, all_apps: true, wake: false, browser: String::new(), whatsapp: false }
     }
 }
 /// Answers out loud. Off in a new installation, and then with the voices of Windows, where nothing leaves the laptop.
@@ -469,6 +543,8 @@ impl Default for Ai {
             brain_model: "sonnet".into(),
             brain_effort: "low".into(),
             work_model: "sonnet".into(),
+            pilot: false,
+            pilot_model: "sonnet".into(),
             missed: true,
             work_folder: String::new(),
             chats_folder: String::new(),
@@ -517,6 +593,7 @@ impl Config {
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
             looks: section(&t, "looks"),
+            evening: section(&t, "evening"),
         };
         // A file from before `brain_effort` holds the old defaults as if he had chosen them.
         if t.get("ai").and_then(|a| a.as_table()).is_some_and(|a| !a.contains_key("brain_effort")) {
@@ -546,12 +623,14 @@ impl Config {
     }
     pub fn repair(&mut self) {
         let mut seen = std::collections::HashSet::new();
-        self.bar.order.retain(|i| *i != Island::Desktop && seen.insert(*i));
+        self.bar.order.retain(|i| !matches!(i, Island::Desktop | Island::Signs | Island::Clock) && seen.insert(*i));
         for (must, at) in [(Island::Pill, self.bar.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
             if !self.bar.order.contains(&must) {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
             }
         }
+        self.ai.pilot &= HANDS;
+        self.search.whatsapp &= HANDS;
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.48 };
         if !self.look.accent.is_empty() && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
@@ -582,7 +661,7 @@ mod tests {
         c.bar.icons.insert("app".into(), "C:\\x.png".into());
         c.weather.town = Some(Town { name: "Łódź".into(), region: "PL".into(), lat: 51.7, lon: 19.4 });
         c.bar.pins = Some(vec!["a".into()]);
-        c.looks = Looks { orb: true, weather: true, slideshow: true, photos: "D:/Photos".into(), planet: true };
+        c.looks = Looks { orb: true, weather: true, slideshow: true, photos: "D:/Photos".into(), planet: true, desktop: true, todo: false, away: 0, down: 90, clear: true };
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
     #[test]
@@ -597,9 +676,22 @@ mod tests {
     #[test]
     fn a_look_nobody_knows_is_the_usual_one() {
         let look = |s: &str| Config::parse(&format!("[bar]\n{s}\nmagnify = false\n")).bar;
-        for (written, meant) in [("", Dress::Clear), ("look = \"clear\"", Dress::Clear), ("look = \"heart\"", Dress::Heart), ("look = \"tiles\"", Dress::Clear), ("look = 3", Dress::Clear)] {
+        for (written, meant) in [("", Dress::Clear), ("look = \"clear\"", Dress::Clear), ("look = \"heart\"", Dress::Heart), ("look = \"dock\"", Dress::Dock), ("look = \"tiles\"", Dress::Clear), ("look = 3", Dress::Clear)] {
             assert_eq!((look(written).look, look(written).magnify), (meant, false), "{written}");
         }
+    }
+    /// The file of the version before knows none of these. Whoever updates sees what was there before.
+    #[test]
+    fn an_older_file_keeps_its_look_and_gets_no_hands() {
+        let old = Config::parse("[general]\nname = \"Ola\"\n[look]\ntint = 0.6\n[bar]\npill_top = true\nlook = \"dock\"\n[looks]\nplanet = true\n[search]\nwake = true\n[ai]\nmaker = \"gemini\"\nbrain = true\nanyone = true\n[home]\ntodo = true\n");
+        assert_eq!(old.look.alt_tab, SwitcherLook::Grid);
+        assert!(!old.bar.island && !old.bar.signs_top && !old.bar.download_ring && !old.bar.mic_light);
+        assert!(!old.looks.desktop && !old.looks.todo && old.looks.away == 0 && !old.looks.clear && !old.evening.on);
+        assert!(!old.ai.pilot && !old.search.whatsapp && !old.home.pulse);
+        assert!(old.bar.pill_top && old.looks.planet && old.search.wake && old.ai.brain && old.ai.anyone && old.look.tint == 0.6);
+        // Switched on by hand they are kept, as long as this build has them at all.
+        let on = Config::parse("[ai]\npilot = true\n[search]\nwhatsapp = true\n");
+        assert_eq!((on.ai.pilot, on.search.whatsapp), (HANDS, HANDS));
     }
     #[test]
     fn limits_count_down_unless_told_otherwise() {
@@ -609,7 +701,7 @@ mod tests {
     #[test]
     fn nothing_goes_to_claude_until_it_is_switched_on() {
         let mut c = Config::parse("[search]\nwake = true\n[ai]\nwarn = false\n");
-        assert!(!c.ai.brain && !c.ai.anyone && !c.ai.work && c.ai.work_folder.is_empty() && c.search.browser.is_empty());
+        assert!(!c.ai.brain && !c.ai.anyone && !c.ai.work && c.ai.work_folder.is_empty() && c.search.browser.is_empty() && !c.search.whatsapp);
         assert_eq!((c.ai.brain_model.as_str(), c.ai.work_model.as_str(), c.ai.brain_effort.as_str(), c.ai.missed), ("sonnet", "sonnet", "low", true));
         assert_eq!((c.speech.voice.as_str(), c.speech.voice_ar.as_str(), c.speech.rate, c.speech.pitch, c.speech.follow_up), ("en-US-AvaMultilingualNeural", "en-US-AvaMultilingualNeural", 4, 0, true));
         // What stands behind the accounts in the file is not lost.

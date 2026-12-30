@@ -28,6 +28,17 @@ pub fn known(en: &str) -> bool {
     table().contains_key(en)
 }
 
+/// Several sentences as one text, with one sign between two of them, whether they bring their own or not.
+pub fn sentences(parts: &[&str]) -> String {
+    let mut out = String::new();
+    for p in parts.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
+        if !out.is_empty() {
+            out += if out.ends_with(['.', '!', '?', ':', '\u{2026}', '\u{61f}']) { " " } else { ". " };
+        }
+        out += p;
+    }
+    out
+}
 /// `n` of something, with Polish plural forms: `plural(5, "app", "apps", ["aplikacja", "aplikacje", "aplikacji"])`.
 pub fn plural(n: u64, one: &str, many: &str, pl: [&str; 3]) -> String {
     let word = if polish() {
@@ -91,6 +102,13 @@ pub fn long_date(d: crate::date::Date) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn one_dot_between_two_sentences() {
+        assert_eq!(sentences(&["Work out 48 times 12.", "It is on."]), "Work out 48 times 12. It is on.");
+        assert_eq!(sentences(&["Night light is on now", "", " Turn on night light. "]), "Night light is on now. Turn on night light.");
+        assert_eq!(sentences(&["Really?", "Yes!", "No"]), "Really? Yes! No");
+        assert_eq!(sentences(&[]), "");
+    }
     /// A name that is put into a text has its place in every language, and no text stands there twice.
     #[test]
     fn every_line_is_whole() {

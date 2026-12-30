@@ -220,7 +220,7 @@ fn help(st: &State) -> Cow<'static, str> {
             Some(Act::Copy(_)) => return tr("Enter copies the answer").into(),
             // There is nothing to press yet.
             Some(Act::None) if st.brain_said == draft.trim() && matches!(st.brain, Brain::Thinking(_)) => return tr("One moment").into(),
-            Some(Act::AskHere(..) | Act::None | Act::Work(_) | Act::Tell(..) | Act::Keep(_) | Act::WorkSeen(_)) if !talks => return tr("Enter does what is framed. Esc clears the line").into(),
+            Some(Act::AskHere(..) | Act::None | Act::Work(_) | Act::Tell(..) | Act::Keep(_) | Act::WorkSeen(_) | Act::WhatsApp(_)) if !talks => return tr("Enter does what is framed. Esc clears the line").into(),
             // "Restart the song" is an order like any other.
             Some(Act::Do(_)) => "",
             _ if deed::refused(draft) => return tr("I do not do that. It is for your own hand").into(),
@@ -257,7 +257,7 @@ fn rows(ui: &mut Ui, mut a: Rect) {
         if i == st.selected {
             ui.out.ring = Some((q, 13.0));
         }
-        ui.spot(q, &format!("{}. {}", h.title, h.kind), 13.0, Act::Result(i)).role = Role::Radio(i == st.selected);
+        ui.spot(q, &smooth_core::i18n::sentences(&[&h.title, h.kind]), 13.0, Act::Result(i)).role = Role::Radio(i == st.selected);
         // In line with what is next to the bar: the round button and the words.
         let mut r = q.inset(9.0, 0.0);
         let sign = rect(r.x, r.y, 30.0, ROW - 3.0);

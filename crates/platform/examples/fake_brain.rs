@@ -193,7 +193,7 @@ mod agy {
         if how == "signedout" {
             dies("Error: authentication required");
         }
-        if how == "unknown1" || how == "unknown3" {
+        if matches!(how, "unknown1" | "unknown3" | "unknown4") {
             dies(NO_MODEL);
         }
         let mode = if how == "auto" { "auto" } else { "strict" };

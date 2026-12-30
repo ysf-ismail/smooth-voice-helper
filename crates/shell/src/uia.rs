@@ -74,12 +74,18 @@ fn snap(win: isize) -> Rc<Snap> {
 
 // Numbers for places: the surface, whether it is the scrolled part, and which one in it.
 const GROUP: usize = 0x7ffff;
+/// `Island::ALL` is what he can put in a row; these two never stand there, but they are shown and need a number too.
+fn islands() -> impl Iterator<Item = Island> {
+    Island::ALL.iter().copied().chain([Island::Signs, Island::Clock])
+}
 fn surface_no(s: Slot) -> usize {
     match s {
         Slot::Menu => 1,
         Slot::Sheet => 2,
         Slot::Pop => 3,
-        Slot::Bar(i) => 4 + Island::ALL.iter().position(|x| *x == i).unwrap_or(0),
+        // Its own number, never one looked up: two parts with the same number are a circle without an end for whoever
+        // reads them, and that ended the program.
+        Slot::Bar(i) => 4 + i as usize,
     }
 }
 fn encode(s: Slot, p: Place) -> usize {
@@ -94,7 +100,7 @@ pub fn decode(id: usize) -> Option<(Slot, Place)> {
         1 => Slot::Menu,
         2 => Slot::Sheet,
         3 => Slot::Pop,
-        n => Slot::Bar(*Island::ALL.get(n.checked_sub(4)?)?),
+        n => Slot::Bar(islands().find(|i| *i as usize + 4 == n)?),
     };
     let n = id & 0x3ffff;
     Some((slot, if id >> 19 & 1 == 1 { Place::Body(n) } else { Place::Chrome(n) }))
@@ -462,12 +468,22 @@ mod tests {
     use super::*;
     #[test]
     fn numbers_lead_back_to_places() {
-        let slots = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().chain(Island::ALL.iter().map(|i| Slot::Bar(*i)));
+        let slots = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().chain(islands().map(Slot::Bar));
         for s in slots {
             for p in [Place::Chrome(0), Place::Chrome(7), Place::Body(0), Place::Body(900)] {
                 assert_eq!(decode(encode(s, p)), Some((s, p)));
             }
         }
         assert_eq!(decode(0), None);
+    }
+    #[test]
+    fn no_two_parts_of_the_bar_have_the_same_number() {
+        let all: Vec<_> = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().chain(islands().map(Slot::Bar)).map(surface_no).collect();
+        let mut one = all.clone();
+        one.sort_unstable();
+        one.dedup();
+        assert_eq!(one.len(), all.len());
+        // `Clock` is the last one of the list in the settings: a new one after it has to come into `islands` as well.
+        assert_eq!(islands().count(), Island::Clock as usize + 1);
     }
 }
